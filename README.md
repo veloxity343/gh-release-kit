@@ -42,9 +42,9 @@ You can run it from any branch. It asks GitHub which one is the main branch, and
 asks you to add `--branch` with the name.
 
 Check and Scan start by themselves once the files are on the main branch, or in a pull request. To try
-Release, open the **Actions** tab and choose **Release**, then **Run workflow**. This is a practice run: it
-tests and builds, but makes no release, as long as you leave the version empty. The files are at the bottom of the run's page, in the download ending
-in `-release`.
+Release, open the **Actions** tab and choose **Release**, then **Run workflow**. With the version left empty, this
+is a practice run: it tests and builds, but makes no release. The files are at the bottom of the run's page, in
+the download ending in `-release`.
 
 To do it by hand instead, copy the files you want from `examples/` into `.github/workflows/`. Release also needs
 a `CHANGELOG.md` at the top of the project.
@@ -68,8 +68,8 @@ until it's published. After that, never change it: fix the problem and release t
 
 Versions with a dash, such as `1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 
-If the main branch is protected, the kit can't push to it, and shouldn't. It prepares a pull request instead, and
-the run's page has a link to open it. Once it's reviewed and merged, the release carries on by itself.
+If the main branch is protected, the kit prepares a pull request instead of pushing to it, and the run's page has a
+link to open it. Once it's merged, the release carries on by itself.
 
 You can also do it by hand: set the version, add its section to the changelog, commit, then push a tag such as
 `v1.0.0`.
@@ -79,16 +79,6 @@ attached by hand stays.
 
 GitHub doesn't allow spaces and most symbols in the names of release files, so `My App.exe` becomes
 `My.App.exe`.
-
-## Working with contributors
-
-- **Protect the main branch**, so changes need a pull request and a review. Don't let GitHub Actions bypass that:
-  the exception would cover every workflow, including one that a contributor adds.
-- **Anyone with write access can prepare a release, and publish one.** GitHub has no separate permission for
-  publishing, so give write access only to people you'd trust with that.
-- **Pull requests from forks can't release anything.** Their checks run with read-only access.
-- **Whoever can publish this repo's releases or move its `v1` tag can change every project that uses it.** Give
-  write access here only to people you'd trust with all of them, and protect this repo's main branch too.
 
 ## Choose the systems
 
@@ -235,9 +225,10 @@ releases. The scan only has `languages` and `private`.
 
 ## Not yet tested
 
-- Using the kit from another repo. So far it has only run inside this one
-- On GitHub itself: preparing a version, releasing the kit itself, retrying dropped jobs, stopping when the version is already published, removing files from an earlier draft, skipping
-  private repos, and using a project's own version file. The scripts for these are tested without GitHub
+- Using the kit from another repo. All its tests run inside this one
+- On GitHub itself: preparing a version, retrying dropped jobs, stopping when the version is already published,
+  removing files from an earlier draft, skipping private repos, and using a project's own version file. The
+  scripts for these are tested without GitHub
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
 
@@ -250,21 +241,36 @@ draft step has its own test, `tests/test_draft.py`, which is run by hand.
 - Sign apps
 - Put websites online, or publish to npm, PyPI or an app store
 
-## Versions of gh-release-kit
+## Security
 
-Each version has a release that says what changed. Projects use `@v1`, which moves to the newest `1.x` version when
-it's published. To stay on one version, put its full number in the project's workflow files instead, such as
-`check.yml@v1.0.0`.
+- **Project code runs with read-only access.** The jobs that can write to a repo never run its code or its
+  dependencies.
+- **Branch protection stays in force.** Releases go through a pull request when the main branch is protected, so
+  GitHub Actions doesn't need to be on the bypass list. Adding it would let every workflow in the project skip
+  review.
+- **Pull requests from forks can't start a release.** Their checks get read-only access.
+- **Anyone with write access to a project can publish its releases.** GitHub has no separate permission for it.
+- **Every outside action is pinned** to a full commit ID.
 
-To release a version of the kit:
+To report a security problem in the kit, use
+[private reporting](https://github.com/veloxity343/gh-release-kit/security/advisories/new) instead of a public issue.
 
-1. As you work, write what's new under `## [Unreleased]` in `CHANGELOG.md`.
-2. Open **Actions**, choose **Self-release**, then **Run workflow**, and type the version. It stops if the latest
-   tests, sample builds or scan on `main` didn't pass.
-3. Check the draft and publish it. **This gives it to every project that uses `@v1`.**
+## Versions
 
-To try a change in one project first, point it at a branch: `...release.yml@my-branch`. A change that would break
-existing projects needs a new major version. Publishing `v2.0.0` makes `v2` and leaves `v1` where it is.
+Each version has a release that says what changed. How a project refers to the kit decides when it gets a new one:
+
+| In the workflow file | Updates |
+| --- | --- |
+| `@v1` | By itself, whenever a new `1.x` version is published |
+| `@v1.0.0` | Only when the number is changed |
+| `@` and a full commit ID | Only when the ID is changed. This is the safest, because a commit can't be moved |
+
+Changes that would break existing projects get a new major version, such as `v2`.
+
+## Contributing
+
+Changes are made through pull requests. [AGENTS.md](AGENTS.md) explains how the kit works, its rules, and how to
+test a change.
 
 ## Licence
 

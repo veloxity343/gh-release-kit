@@ -39,7 +39,7 @@ here can break all of their checks and releases. Keep it small, predictable and 
 - `examples/*.yml`: the short files a project copies. They call the kit at `@v1`.
 - `CHANGELOG.md`: what changed in each version of the kit.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
-- `README.md`: the guide for people using the kit.
+- `README.md`: the public guide for people using the kit. Notes for maintainers belong here, in `AGENTS.md`.
 
 ## How It Works
 
@@ -61,9 +61,8 @@ For a release, four jobs run in order. The first three are in `check.yml`:
    type or the project's own `test` and `build`. The tool version comes from `tool-version`, then the
    project's version file, then a recent one.
 3. **`collect`** runs only if every build worked. It puts the files together, gives them names that GitHub
-   won't change, adds `SHA256SUMS.txt`, and
-   on a tag writes the notes. The downloads table comes from the project's
-   `.github/release-downloads.md`, or is made from the files.
+   won't change, adds `SHA256SUMS.txt`, and on a tag writes the notes. The downloads table comes from the
+   project's `.github/release-downloads.md`, or is made from the files.
 4. **`draft`**, in `release.yml`, runs only on a tag. It stops if the version is already published, then
    makes the draft with `softprops/action-gh-release`. If there's a draft already, it first removes the kit's
    own files that aren't in this version, and nothing that was added by hand.
@@ -80,8 +79,8 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 - `scan` can write findings to the Security tab, and nothing else. Findings never fail the run, but a scan that
   misses the project's code must say so.
 - Every job needs `timeout-minutes`, so a stuck one can't use hours of someone's Actions minutes.
-- In the workflows that projects call, only `draft` and `prepare` have `contents: write`. `draft` must never check out the project. `prepare` edits its
-  files, but must never run its code.
+- In the workflows that projects call, only `draft` and `prepare` have `contents: write`. `draft` must never check
+  out the project. `prepare` edits its files, but must never run its code.
 - Assume every project has contributors. Never push past branch protection, or tell people to let GitHub Actions
   bypass it. `prepare` uses a pull request when the main branch refuses its push, and never forces a branch.
 - After a merge, `prepare` only acts on a `release/v` branch from the same repo, merged into the main branch.
@@ -157,6 +156,16 @@ rest works. Keep "Not yet tested" in `README.md` up to date.
 - Projects get a change only when the `v1` tag moves. Publishing a version moves it, so only a maintainer publishes,
   after the checks above. Never move it by hand.
 - If a change would break existing projects, release `v2.0.0`. That leaves `v1` where it is.
+- To try a change in one project first, point it at a branch: `...release.yml@my-branch`.
+- Whoever can publish here or move `v1` can change every project that uses it. Contributors work from forks, so
+  that write access stays with the maintainers.
+
+To release a version of the kit:
+
+1. Open **Actions**, choose **Self-release**, then **Run workflow**, and type the version. It stops if the latest
+   tests, sample builds or scan on `main` didn't pass.
+2. `main` is protected, so open the pull request from the link on the run's page, and merge it.
+3. Check the draft and publish it. This gives it to every project that uses `@v1`.
 
 ## Out of Scope
 
