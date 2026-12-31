@@ -27,6 +27,8 @@ here can break all of their checks and releases. Keep it small, predictable and 
 - `tests/test_draft.py`: makes a real draft release on GitHub, checks it, and deletes it.
 - `tests/samples/`: one tiny real project of each type, which `samples.yml` builds.
 - `.github/dependabot.yml`: suggests new versions of the pinned actions once a month.
+- `setup.sh`: adds the files in `examples/` to a project. It must never overwrite, commit or
+  push, or assume that the current branch is the main one.
 - `examples/release.yml`, `examples/check.yml` and `examples/scan.yml`: the short files a project copies. They
   call the kit at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
@@ -106,14 +108,16 @@ When behaviour or a setting changes, update these together:
 
 - the setting in `check.yml` and in `release.yml`, which passes it on
 - the tables in `README.md`
-- the commented settings in `examples/release.yml` and `examples/check.yml`
+- the commented settings in `examples/release.yml` and `examples/check.yml`. `setup.sh` edits the
+  `branches`, `with` and `systems` lines, so keep their layout.
 
 ## Verification
 
-1. Run `python tests/test_steps.py`. It takes seconds and needs bash, git and PyYAML.
+1. Run `python tests/test_steps.py`. It takes seconds and needs bash, curl, git and
+   PyYAML.
 2. Open a pull request, which starts the tests that fit the change. You can also start each one from the
    Actions tab.
-   - **Test** always runs. It lints the workflows and runs the same tests as step 1.
+   - **Test** always runs. It lints the workflows and `setup.sh`, and runs the same tests as step 1.
    - **Samples** builds every sample on real machines, if `check.yml`, `release.yml` or a sample changed.
    - **Self-scan** scans the kit, if any workflow or test changed.
 3. If the notes, `collect` or `draft` changed, or `softprops/action-gh-release` was updated, run

@@ -1,6 +1,6 @@
 """Runs the scripts inside the shared workflows on small made-up projects, without GitHub.
 
-Needs bash, git, Python 3.11 or later and PyYAML. Run it from the top of the repo:
+Needs bash, curl, git, Python 3.11 or later and PyYAML. Run it from the top of the repo:
 python tests/test_steps.py
 """
 import json, os, pathlib, subprocess, tempfile, unittest, zipfile
@@ -98,6 +98,38 @@ def languages(files, chosen="auto"):
         raise Stopped(done.stdout + done.stderr)
     matrix = json.loads((repo / "out").read_text().split("=", 1)[1])
     return {entry["language"]: entry["mode"] for entry in matrix["include"]}
+
+
+def setup(*options, files=None, branch="main", also=(), remote=None):
+    """Runs setup.sh with this copy of the kit. Returns the project's folder and what it printed.
+
+    also: other branches to make, ending on the last one. remote: the main branch of a pretend GitHub.
+    """
+    repo = pathlib.Path(tempfile.mkdtemp())
+
+    def git(*command, cwd=repo):
+        subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *command], cwd=cwd, check=True,
+                       capture_output=True)
+
+    git("init", "-q", "-b", branch)
+    if also or remote:
+        git("commit", "-q", "--allow-empty", "-m", "a")
+    for name in also:
+        git("checkout", "-q", "-b", name)
+    if remote:
+        github = tempfile.mkdtemp()
+        git("init", "-q", "--bare", "-b", remote, cwd=github)
+        git("remote", "add", "origin", github)
+        git("push", "-q", "origin", f"HEAD:refs/heads/{remote}", "HEAD:refs/heads/main")
+    for file, text in (files or {}).items():
+        (repo / file).parent.mkdir(parents=True, exist_ok=True)
+        (repo / file).write_text(text, encoding="utf-8")
+    (repo / "sub").mkdir()
+    done = subprocess.run(["bash", "-s", "--", *options], input=(ROOT / "setup.sh").read_text(encoding="utf-8"),
+                          cwd=repo / "sub", env={**os.environ, "KIT": ROOT.as_uri()}, capture_output=True, text=True)
+    if done.returncode:
+        raise Stopped(done.stdout + done.stderr)
+    return repo, done.stdout
 
 
 def make(*files):
@@ -271,6 +303,64 @@ class Tests(unittest.TestCase):
                                        (["a.py"], " ", "Found nothing")):
             with self.assertRaises(Stopped) as caught:
                 languages(files, chosen)
+            self.assertIn(message, str(caught.exception))
+
+    # Setup
+
+    def test_setup_adds_everything(self):
+        repo, _ = setup()
+        added = sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file() and ".git/" not in str(path))
+        self.assertEqual(added, [f".github/workflows/{name}.yml" for name in ("check", "release", "scan")] + ["CHANGELOG.md"])
+        for name in ("check", "release", "scan"):
+            made = yaml.safe_load((repo / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))
+            self.assertEqual(made, yaml.safe_load((ROOT / f"examples/{name}.yml").read_text(encoding="utf-8")))
+        changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
+        release({**PAGE, "CHANGELOG.md": changelog}, tag="v0.1.0-beta.1", build="true", files="index.html")
+
+    def test_setup_only_adds_what_was_chosen(self):
+        repo, _ = setup("check")
+        self.assertEqual([path.name for path in (repo / ".github/workflows").iterdir()], ["check.yml"])
+        self.assertFalse((repo / "CHANGELOG.md").exists())
+
+    def test_setup_never_overwrites(self):
+        mine = {".github/workflows/check.yml": "mine\n", "CHANGELOG.md": "mine too\n"}
+        repo, printed = setup(files=mine)
+        for file, text in mine.items():
+            self.assertEqual((repo / file).read_text(encoding="utf-8"), text)
+            self.assertIn(f"Kept   {file}", printed)
+        self.assertTrue((repo / ".github/workflows/scan.yml").exists())
+
+    def test_setup_uses_the_projects_branch_and_systems(self):
+        repo, _ = setup("--systems", "linux, windows", branch="trunk/v2")
+        made = {name: yaml.load((repo / f".github/workflows/{name}.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
+                for name in ("check", "release", "scan")}
+        self.assertEqual(made["check"]["on"]["push"]["branches"], ["trunk/v2"])
+        self.assertEqual(made["scan"]["on"]["push"]["branches"], ["trunk/v2"])
+        self.assertEqual(made["release"]["jobs"]["release"]["with"], {"systems": "linux, windows"})
+
+    def test_setup_from_another_branch(self):
+        def watched(**project):
+            options = project.pop("options", ())
+            repo, printed = setup("check", *options, **project)
+            made = yaml.load((repo / ".github/workflows/check.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
+            return made["on"]["push"]["branches"], "You're on feature" in printed
+
+        self.assertEqual(watched(also=["feature"]), (["main"], True))
+        self.assertEqual(watched(branch="master", also=["feature"]), (["master"], True))
+        # GitHub's answer wins, even over a local branch called main.
+        self.assertEqual(watched(also=["feature"], remote="trunk"), (["trunk"], True))
+        self.assertEqual(watched(branch="trunk", also=["feature"], options=["--branch", "trunk"]), (["trunk"], True))
+        self.assertEqual(watched(branch="only", also=[], remote=None), (["only"], False))
+        with self.assertRaises(Stopped) as caught:
+            setup("check", branch="trunk", also=["feature"])
+        self.assertIn("Can't tell which branch is the main one", str(caught.exception))
+
+    def test_setup_stops_on_mistakes(self):
+        for options, message in ((["chek"], "Unknown option 'chek'"), (["--systems"], "Put the systems after"),
+                                 (["--branch"], "Put the main branch's name"),
+                                 (["check", "--systems", "linux"], "--systems is for release")):
+            with self.assertRaises(Stopped) as caught:
+                setup(*options)
             self.assertIn(message, str(caught.exception))
 
     # The workflow files

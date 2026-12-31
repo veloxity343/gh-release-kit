@@ -20,14 +20,30 @@ Three workflows that any project can use, together or on their own:
 
 ## Add it to a project
 
-1. Copy `examples/release.yml` to `.github/workflows/release.yml` in the project.
-2. Copy `examples/CHANGELOG.md` to the top of the project and edit it.
-3. Commit and push. In the **Actions** tab, choose **Release**, then **Run workflow**. This is a
-   practice run: it tests and builds, but makes no release. The files are at the bottom of the run's page,
-   in the download ending in `-release`.
+Run this inside the project, then commit and push the files it adds:
 
-To check every change too, copy `examples/check.yml` to `.github/workflows/check.yml`. To scan for security
-problems, copy `examples/scan.yml` to `.github/workflows/scan.yml`. Neither needs a changelog.
+```
+curl -fsSL https://raw.githubusercontent.com/veloxity343/gh-release-kit/v1/setup.sh | bash
+```
+
+It adds all three workflows and a starter changelog, set up for the project's main branch. It never
+overwrites, commits or pushes anything. To choose the workflows, or the systems to release for, add them to
+the end:
+
+```
+... | bash -s -- check scan
+... | bash -s -- --systems "linux, windows, macos"
+```
+
+You can run it from any branch. It asks GitHub which one is the main branch, and if it can't tell, it stops and
+asks you to add `--branch` with the name.
+
+Check and Scan start by themselves once the files are on the main branch, or in a pull request. To try Release, open the **Actions** tab and choose
+**Release**, then **Run workflow**. This is a practice run: it tests and builds, but makes no release. The files
+are at the bottom of the run's page, in the download ending in `-release`.
+
+To do it by hand instead, copy the files you want from `examples/` into `.github/workflows/`. Release also needs
+a `CHANGELOG.md` at the top of the project.
 
 ## Release a version
 
