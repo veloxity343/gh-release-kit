@@ -1,0 +1,42 @@
+# Builds the sample projects with the kit, on real machines. That's about 20 builds, so it only runs when
+# something that could affect them changes, or by hand with the "Run workflow" button.
+name: Samples
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/samples.yml
+      - tests/samples/**
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/samples.yml
+      - tests/samples/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Practice runs of the real workflow on real machines. They never make a release, because that
+  # needs a tag.
+  samples:
+    name: ${{ matrix.sample }}
+    # GitHub checks that a caller allows everything the kit could need, even for a job that's skipped.
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [node, rust, go, dotnet, python]
+        systems: ["linux, windows, macos"]
+        include:
+          # GitHub's Windows machines don't have make.
+          - { sample: make, systems: "linux, linux-arm, macos, macos-intel" }
+    uses: ./.github/workflows/release.yml
+    with:
+      name: sample-${{ matrix.sample }}
+      systems: ${{ matrix.systems }}
+      working-directory: tests/samples/${{ matrix.sample }}

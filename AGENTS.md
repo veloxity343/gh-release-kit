@@ -17,10 +17,12 @@ releases. Keep it small, predictable and easy to follow.
 ## Layout
 
 - `.github/workflows/release.yml`: the whole implementation. It only runs when a project calls it.
-- `.github/workflows/test.yml`: tests the kit itself.
+- `.github/workflows/test.yml`: lints the workflows and runs `tests/test_steps.py`, on every change.
+- `.github/workflows/samples.yml`: builds the samples with the kit, only when `release.yml`, the samples or
+  this file changes.
 - `tests/test_steps.py`: runs the workflow's scripts on made-up projects, without GitHub.
 - `tests/test_draft.py`: makes a real draft release on GitHub, checks it, and deletes it.
-- `tests/samples/`: one tiny real project of each type, which `test.yml` builds with the kit.
+- `tests/samples/`: one tiny real project of each type, which `samples.yml` builds.
 - `.github/dependabot.yml`: suggests new versions of the pinned actions once a month.
 - `examples/release.yml`: the short file a project copies. It calls the workflow at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
@@ -101,10 +103,11 @@ When behaviour or a setting changes, update these together:
 ## Verification
 
 1. Run `python tests/test_steps.py`. It takes seconds and needs bash, git and PyYAML.
-2. Push to a branch and run the **Test** workflow on it, from the Actions tab or a pull request. It lints
-   the workflows, runs the same tests, and builds every sample on real machines.
+2. Open a pull request. **Test** lints the workflows and runs the same tests. If `release.yml` or the
+   samples changed, **Samples** also builds every sample on real machines. To build them at any other time,
+   run it from the Actions tab.
 3. If the notes or the `draft` job changed, or `softprops/action-gh-release` was updated, run
-   `python tests/test_draft.py`. The Test workflow can't cover this job. It needs `gh` and write access to
+   `python tests/test_draft.py`. The other tests can't cover this job. It needs `gh` and write access to
    the repo, because it pushes a temporary tag, which it deletes along with the draft.
 
 Add a test for every bug you fix and every setting you add. Say what you tested, and don't claim the

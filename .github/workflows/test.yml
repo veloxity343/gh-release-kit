@@ -1,4 +1,5 @@
-# Tests the kit itself. Projects that use the kit don't need this file.
+# Quick checks of the kit itself, on every change. samples.yml does the real builds. Projects that use
+# the kit don't need either file.
 name: Test
 
 on:
@@ -24,24 +25,3 @@ jobs:
       - run: python -m pip install actionlint-py==1.7.12.25 pyyaml==6.0.5
       - run: actionlint .github/workflows/*.yml examples/release.yml
       - run: python tests/test_steps.py
-
-  # Practice runs of the real workflow on real machines. They never make a release, because that
-  # needs a tag.
-  samples:
-    name: ${{ matrix.sample }}
-    # GitHub checks that a caller allows everything the kit could need, even for a job that's skipped.
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        sample: [node, rust, go, dotnet, python]
-        systems: ["linux, windows, macos"]
-        include:
-          # GitHub's Windows machines don't have make.
-          - { sample: make, systems: "linux, linux-arm, macos, macos-intel" }
-    uses: ./.github/workflows/release.yml
-    with:
-      name: sample-${{ matrix.sample }}
-      systems: ${{ matrix.systems }}
-      working-directory: tests/samples/${{ matrix.sample }}
