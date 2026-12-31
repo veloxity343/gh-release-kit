@@ -19,7 +19,9 @@ releases. Keep it small, predictable and easy to follow.
 - `.github/workflows/release.yml`: the whole implementation. It only runs when a project calls it.
 - `.github/workflows/test.yml`: tests the kit itself.
 - `tests/test_steps.py`: runs the workflow's scripts on made-up projects, without GitHub.
+- `tests/test_draft.py`: makes a real draft release on GitHub, checks it, and deletes it.
 - `tests/samples/`: one tiny real project of each type, which `test.yml` builds with the kit.
+- `.github/dependabot.yml`: suggests new versions of the pinned actions once a month.
 - `examples/release.yml`: the short file a project copies. It calls the workflow at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
 - `README.md`: the guide for people using the kit.
@@ -101,8 +103,9 @@ When behaviour or a setting changes, update these together:
 1. Run `python tests/test_steps.py`. It takes seconds and needs bash, git and PyYAML.
 2. Push to a branch and run the **Test** workflow on it, from the Actions tab or a pull request. It lints
    the workflows, runs the same tests, and builds every sample on real machines.
-3. If the `draft` job changed, point one project at the branch (`...release.yml@my-branch`), push a test
-   tag such as `v1.0.0-beta.1`, and check the draft. The Test workflow can't cover this job.
+3. If the notes or the `draft` job changed, or `softprops/action-gh-release` was updated, run
+   `python tests/test_draft.py`. The Test workflow can't cover this job. It needs `gh` and write access to
+   the repo, because it pushes a temporary tag, which it deletes along with the draft.
 
 Add a test for every bug you fix and every setting you add. Say what you tested, and don't claim the
 rest works. Keep "Not yet tested" in `README.md` up to date.

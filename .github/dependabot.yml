@@ -1,0 +1,13 @@
+# Once a month, opens one pull request with any new versions of the actions the workflows use.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # Leaves time for a bad release to be noticed before it's suggested here.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

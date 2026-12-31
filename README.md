@@ -144,12 +144,13 @@ All optional, under `with:` in the project's `release.yml`.
 
 ## Not yet tested
 
-- The draft step, which needs a real tag in a real project
+- Stopping when the version is already published
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
 
 Everything else is built on GitHub by the Test workflow whenever `main` changes. It checks that the sample
-projects build and get packed, but doesn't start the finished programs.
+projects build and get packed, but doesn't start the finished programs. The draft step has its own test,
+`tests/test_draft.py`, which is run by hand.
 
 ## What it doesn't do
 
@@ -167,3 +168,7 @@ git push -f origin v1
 
 Try the change in one project first by pointing it at a branch: `...release.yml@my-branch`. If a change
 would break existing projects, tag it `v2` instead.
+
+## Licence
+
+[MIT](LICENSE)
