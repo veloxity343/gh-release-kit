@@ -1,7 +1,7 @@
 # gh-release-kit
 
-One release workflow for all my projects. Push a version tag and it tests, builds and packs the
-project, then makes a draft release. I check the draft and press Publish.
+One release workflow that any project can use. Push a version tag and it tests, builds and packs the
+project, then makes a draft release. You check the draft and press Publish.
 
 ## The five steps
 
@@ -9,9 +9,9 @@ project, then makes a draft release. I check the draft and press Publish.
 | --- | --- | --- |
 | 1. Test | Check that the code works | gh-release-kit |
 | 2. Build | Turn it into something people can run | gh-release-kit |
-| 3. Tag | Mark this exact commit as a version | me |
+| 3. Tag | Mark this exact commit as a version | you |
 | 4. Release | Attach the files and notes to the tag, as a draft | gh-release-kit |
-| 5. Check | Download it, open it, then publish | me |
+| 5. Check | Download it, open it, then publish | you |
 
 ## Add it to a project
 
@@ -35,6 +35,38 @@ project, then makes a draft release. I check the draft and press Publish.
 Tags with a dash, such as `v1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 Never change a published version. Fix the problem and release the next one.
 
+## Release notes
+
+Every release has the same layout. The title is the project's name and the version, and the notes are:
+
+```markdown
+## What's new:
+
+(the version's section of CHANGELOG.md)
+
+### my-app Downloads
+
+Select the file that matches your operating system and hardware architecture:
+
+| Operating System | Architecture / Distribution | Primary Download | Alternative Format |
+| :--- | :--- | :--- | :--- |
+| Linux | 64-bit (x64) | my-app-v1.0.0-linux-x64.zip | |
+```
+
+In the changelog, start with the biggest changes, each with a short bold headline and a sentence or
+two. Put smaller ones in a list under **Also**, and finish with anything people must do to update. For
+a small release, a plain list is enough. `examples/CHANGELOG.md` shows both.
+
+The table is made from the files in the release. It's a best guess, so check it in the draft. To write
+your own, add `.github/release-downloads.md` to the project, starting from its `###` heading, with
+`VERSION` where the version number goes:
+
+```markdown
+| Windows | 64-bit Windows | my-app_VERSION_x64-setup.exe | my-app_VERSION_x64_en-US.msi |
+```
+
+If a file name with `VERSION` in your table isn't in the release, the run stops and says which.
+
 ## What it detects
 
 | Type | Found by | Tests | Builds | Releases |
@@ -56,12 +88,19 @@ All optional, under `with:` in the project's `release.yml`.
 | Setting | Use it when |
 | --- | --- |
 | `type` | Detection finds the wrong type, or two. `custom` means you set `build` and `files` |
+| `name` | The release should use a different name from the repo's |
 | `test` | The test command is different. `none` skips tests |
 | `build` | The build command is different |
 | `files` | It can't find what to release. One path per line; folders are zipped |
 | `tool-version` | The project needs a certain Node, Python, Go or .NET version |
 | `runs-on` | The app must be built on `windows-latest` or `macos-latest` |
 | `working-directory` | The project is in a subfolder |
+
+## Not yet tested
+
+- A real .NET build
+- Windows and macOS
+- The draft step, which only runs on GitHub
 
 ## What it doesn't do
 

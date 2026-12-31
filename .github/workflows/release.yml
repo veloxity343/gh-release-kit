@@ -10,6 +10,10 @@ on:
         description: "auto, node, rust, go, dotnet, python, make or custom"
         type: string
         default: auto
+      name:
+        description: "The project's name in the release title and notes, if it isn't the repo's name"
+        type: string
+        default: ""
       test:
         description: "Command that runs your tests, instead of the usual one. Use none to skip tests."
         type: string
@@ -219,7 +223,11 @@ jobs:
           mkdir -p "$DEST"
           version=dev
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
-          name="${GITHUB_REPOSITORY#*/}-$version-$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          name="${GITHUB_REPOSITORY#*/}-$version"
+          # Only compiled programs are tied to the system they were built on.
+          case "$KIND" in
+            rust|go|make|dotnet) name="$name-$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
+          esac
           py=python3
           if ! command -v python3 > /dev/null; then py=python; fi
           pack() { "$py" -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])' "$DEST/$2" "$1"; }
@@ -277,6 +285,93 @@ jobs:
           (cd "$DEST" && sha256sum -- * > "$OUT.sha256" && mv "$OUT.sha256" SHA256SUMS.txt)
           { echo; echo "Files:"; echo '```'; ls -1 "$DEST"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # What's new, then a table of downloads. A project can write its own table in
+      # .github/release-downloads.md, where VERSION stands for the version number.
+      - name: Write the release notes
+        if: github.ref_type == 'tag'
+        working-directory: ${{ github.workspace }}
+        env:
+          KIND: ${{ steps.detect.outputs.type }}
+          NAME: ${{ inputs.name }}
+          KIT: ${{ runner.temp }}/kit
+        run: |
+          py=python3
+          if ! command -v python3 > /dev/null; then py=python; fi
+          "$py" - << 'PYTHON'
+          import os, re, sys
+
+          kit, kind = os.environ["KIT"], os.environ["KIND"]
+          name = os.environ["NAME"] or os.environ["GITHUB_REPOSITORY"].split("/")[1]
+          version = os.environ["GITHUB_REF_NAME"]
+          version = version[1:] if version.startswith("v") else version
+          files = sorted(f for f in os.listdir(f"{kit}/files") if f != "SHA256SUMS.txt")
+          template = ".github/release-downloads.md"
+
+          def ending(file):
+              return ".tar.gz" if file.lower().endswith(".tar.gz") else os.path.splitext(file)[1].lower()
+
+          SYSTEMS = {".dmg": "macOS", ".pkg": "macOS", ".exe": "Windows", ".msi": "Windows",
+                     ".deb": "Linux", ".rpm": "Linux", ".appimage": "Linux"}
+          DISTRIBUTIONS = {".deb": "Ubuntu / Debian / Mint", ".rpm": "Fedora / RHEL / SUSE",
+                           ".appimage": "All Distributions (Portable)"}
+          CHIPS = {("macOS", "ARM64"): "Apple Silicon (M1 and later)", ("macOS", "X64"): "Intel",
+                   ("Windows", "X64"): "64-bit Windows"}
+          # Two formats of the same download share a row. The first is the primary one.
+          FORMATS = [(".exe", ".msi"), (".dmg", ".pkg"), (".whl", ".tar.gz")]
+          ORDER = ["macOS", "Windows", "Linux"]
+
+          def platform(file):
+              end = ending(file)
+              system = SYSTEMS.get(end)
+              if not system:
+                  if file.endswith("-any.whl") or kind == "node" or (kind == "python" and end != ".whl"):
+                      return "Any", "Any"
+                  if kind == "custom":
+                      return "Not specified", "Not specified"
+                  system = os.environ["RUNNER_OS"]
+              if end in DISTRIBUTIONS:
+                  return system, DISTRIBUTIONS[end]
+              chip = os.environ["RUNNER_ARCH"]
+              if re.search("aarch64|arm64", file.lower()):
+                  chip = "ARM64"
+              elif re.search("x86_64|amd64|x64", file.lower()):
+                  chip = "X64"
+              return system, CHIPS.get((system, chip), {"X64": "64-bit (x64)", "ARM64": "64-bit ARM"}.get(chip, chip))
+
+          if os.path.isfile(template):
+              with open(template, encoding="utf-8") as f:
+                  text = f.read()
+              named = re.findall(r"[^\s|`\[\]()]*VERSION[^\s|`\[\]()]*", "\n".join(l for l in text.splitlines() if l.lstrip().startswith("|")))
+              missing = sorted({n.replace("VERSION", version) for n in named} - set(files))
+              if missing:
+                  print(f"::error::{template} names files this release doesn't have: {', '.join(missing)}. It has: {', '.join(files)}")
+                  sys.exit(1)
+              downloads = text.replace("VERSION", version).strip()
+          else:
+              rows = []
+              second = {pair[1] for pair in FORMATS}
+              for file in sorted(files, key=lambda f: (ending(f) in second, f)):
+                  where = platform(file)
+                  for row in rows:
+                      if row[0] == where and not row[2] and (ending(row[1]), ending(file)) in FORMATS:
+                          row[2] = file
+                          break
+                  else:
+                      rows.append([where, file, ""])
+              rows.sort(key=lambda r: ORDER.index(r[0][0]) if r[0][0] in ORDER else len(ORDER))
+              downloads = "\n".join([
+                  f"### {name} Downloads", "",
+                  "Select the file that matches your operating system and hardware architecture:", "",
+                  "| Operating System | Architecture / Distribution | Primary Download | Alternative Format |",
+                  "| :--- | :--- | :--- | :--- |",
+              ] + ["| " + " | ".join(c.replace("|", "\\|") for c in (*where, first, other)) + " |" for where, first, other in rows])
+
+          with open(f"{kit}/notes.md", encoding="utf-8") as f:
+              changes = f.read().strip()
+          with open(f"{kit}/notes.md", "w", encoding="utf-8", newline="\n") as f:
+              f.write(f"## What's new:\n\n{changes}\n\n{downloads}\n")
+          PYTHON
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-files
@@ -314,10 +409,10 @@ jobs:
         id: draft
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
+          name: ${{ inputs.name || github.event.repository.name }} ${{ github.ref_name }}
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: kit/notes.md
-          generate_release_notes: true
           files: kit/files/*
           fail_on_unmatched_files: true
 

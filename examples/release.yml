@@ -11,9 +11,10 @@ jobs:
     permissions:
       contents: write
     uses: veloxity343/gh-release-kit/.github/workflows/release.yml@v1
-    # Only needed if auto-detection gets something wrong. Remove the # from what you need.
+    # All optional. Remove the # from "with:" and from what you need.
     # with:
     #   type: node
+    #   name: My App
     #   test: npm run test:ci
     #   build: npm run build
     #   files: |
