@@ -1,4 +1,4 @@
-"""Runs the scripts inside release.yml on small made-up projects, without GitHub.
+"""Runs the scripts inside check.yml and release.yml on small made-up projects, without GitHub.
 
 Needs bash, git, Python 3.11 or later and PyYAML. Run it from the top of the repo:
 python tests/test_steps.py
@@ -8,7 +8,9 @@ import json, os, pathlib, subprocess, tempfile, unittest, zipfile
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))["jobs"]
+WORKFLOWS = {name: yaml.load((ROOT / f".github/workflows/{name}.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
+             for name in ("check", "release")}
+JOBS = {**WORKFLOWS["check"]["jobs"], "draft": WORKFLOWS["release"]["jobs"]["draft"]}
 STEPS = {step["name"]: step["run"] for job in JOBS.values() for step in job["steps"] if "run" in step}
 CHANGELOG = (ROOT / "examples/CHANGELOG.md").read_text(encoding="utf-8")
 MACHINES = {"linux": ("Linux", "X64"), "linux-arm": ("Linux", "ARM64"), "windows": ("Windows", "X64"),
@@ -20,7 +22,12 @@ class Stopped(Exception):
     pass
 
 
-def release(project, tag="v0.2.0", **inputs):
+def check(project, **inputs):
+    """Goes through check.yml the way a project's own check does. Returns what the steps printed."""
+    return release(project, tag=None, for_release=False, **inputs)
+
+
+def release(project, tag="v0.2.0", for_release=True, **inputs):
     """Goes through the plan, build and collect jobs. Returns the files' names, the notes and the folder."""
     top = pathlib.Path(tempfile.mkdtemp())
     repo, temp, collect = top / "repo", top / "temp", top / "collect"
@@ -36,15 +43,18 @@ def release(project, tag="v0.2.0", **inputs):
     settings = {"type": "auto", "name": "", "test": "none", "build": "", "files": "", "systems": "linux", **inputs}
     outputs = top / "outputs"
     env = {**os.environ, **{key.upper(): value for key, value in settings.items()},
-           "GITHUB_REF_TYPE": "tag" if tag else "branch", "GITHUB_REF_NAME": tag or "main",
+           "FOR_RELEASE": str(for_release).lower(), "GITHUB_REF_TYPE": "tag" if tag else "branch", "GITHUB_REF_NAME": tag or "main",
            "GITHUB_REPOSITORY": "someone/my-app", "GITHUB_OUTPUT": str(outputs),
            "GITHUB_STEP_SUMMARY": str(top / "summary"), "RUNNER_TEMP": str(temp)}
+
+    printed = []
 
     def run(step, folder, **more):
         done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", STEPS[step]],
                               cwd=folder, env={**env, **more}, capture_output=True, text=True)
         if done.returncode:
             raise Stopped(f"{step}: {done.stdout}{done.stderr}")
+        printed.append(done.stdout)
 
     if tag:
         run("Get the notes from CHANGELOG.md", repo)
@@ -59,8 +69,10 @@ def release(project, tag="v0.2.0", **inputs):
         machine = dict(zip(("RUNNER_OS", "RUNNER_ARCH"), MACHINES[system]))
         folders = {"OUT": str(temp / f"out-{system}"), "DEST": str(collect / "builds" / system)}
         subprocess.run(["git", "clean", "-fdxq", "-e", "CHANGELOG.md"], cwd=repo, check=True)
-        for step in ("Test", "Build", "Pack the files"):
+        for step in ("Test", "Build", "Pack the files") if for_release else ("Test", "Build"):
             run(step, repo, SYSTEM=system, **machine, **folders)
+    if not for_release:
+        return "".join(printed)
     run("Collect the files and write the notes", collect)
     files = sorted(path.name for path in (collect / "release/files").iterdir())
     subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS.txt"], cwd=collect / "release/files", check=True)
@@ -88,8 +100,8 @@ class Tests(unittest.TestCase):
     # Systems
 
     def test_builds_only_for_linux_by_default(self):
-        default = yaml.load((ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
-        self.assertEqual(default["on"]["workflow_call"]["inputs"]["systems"]["default"], "linux")
+        for workflow in WORKFLOWS.values():
+            self.assertEqual(workflow["on"]["workflow_call"]["inputs"]["systems"]["default"], "linux")
 
     def test_builds_only_for_the_chosen_systems(self):
         files, notes, _ = release(PAGE, build=make("a"), files="o", systems="Windows, macos-intel\nwindows")
@@ -205,7 +217,33 @@ class Tests(unittest.TestCase):
     def test_practice_run_makes_no_notes(self):
         self.assertEqual(release(PAGE, tag=None, build="true", files="index.html")[:2], (["index.html"], None))
 
-    # The workflow file
+    # Checks, without a release
+
+    def test_check_runs_the_tests_and_the_build(self):
+        printed = check(PAGE, test="echo tested on $SYSTEM", build="echo built on $SYSTEM", systems="linux, macos")
+        for line in ("tested on linux", "built on linux", "tested on macos", "built on macos"):
+            self.assertIn(line, printed)
+
+    def test_check_stops_if_the_tests_or_the_build_fail(self):
+        for inputs in ({"test": "exit 1"}, {"build": "exit 1"}):
+            with self.assertRaises(Stopped):
+                check(PAGE, **inputs)
+
+    def test_check_needs_no_files_changelog_or_build(self):
+        self.assertIn("nothing to build", check({"CHANGELOG.md": "", **PAGE}, test="true"))
+        with self.assertRaises(Stopped) as caught:
+            check(PAGE)
+        self.assertIn("Set 'test' or 'build'", str(caught.exception))
+
+    # The workflow files
+
+    def test_release_passes_every_setting_on(self):
+        settings = {name: dict(workflow["on"]["workflow_call"]["inputs"]) for name, workflow in WORKFLOWS.items()}
+        del settings["check"]["for-release"]
+        self.assertEqual({name: value["default"] for name, value in settings["check"].items()},
+                         {name: value["default"] for name, value in settings["release"].items()})
+        passed = {name: "${{ inputs.%s }}" % name for name in settings["release"]}
+        self.assertEqual(WORKFLOWS["release"]["jobs"]["build"]["with"], {"for-release": "true", **passed})
 
     def test_inputs_reach_scripts_only_through_env(self):
         for name, script in STEPS.items():
@@ -213,6 +251,8 @@ class Tests(unittest.TestCase):
 
     def test_only_the_draft_job_can_write(self):
         self.assertEqual({name for name, job in JOBS.items() if job.get("permissions")}, {"draft"})
+        for workflow in WORKFLOWS.values():
+            self.assertEqual(workflow["permissions"], {"contents": "read"})
 
 
 if __name__ == "__main__":

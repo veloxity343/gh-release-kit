@@ -1,6 +1,6 @@
 """Makes a real draft release on GitHub with the kit, checks it, then deletes it.
 
-It pushes a temporary tag to this repo, holding only release.yml and a small sample project. No branch
+It pushes a temporary tag to this repo, holding only the kit's workflows and a small sample project. No branch
 changes. The draft and the tag are deleted at the end, even if a check fails.
 
 Needs git and gh, signed in to an account that can write to the repo. Run it from the top of the repo:
@@ -82,7 +82,8 @@ def main():
     shutil.copytree(ROOT / "tests/samples/node", project)
     workflows = project / ".github/workflows"
     workflows.mkdir(parents=True)
-    shutil.copy(ROOT / ".github/workflows/release.yml", workflows)
+    for file in ("check.yml", "release.yml"):
+        shutil.copy(ROOT / ".github/workflows" / file, workflows)
     (workflows / "draft-test.yml").write_text(CALLER, encoding="utf-8")
     shutil.copy(ROOT / "examples/CHANGELOG.md", project)
     run("git", "init", "-q", cwd=project)

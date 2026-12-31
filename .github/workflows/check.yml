@@ -1,0 +1,597 @@
+# The shared check: tests and builds a project on each system you choose. Your projects call this file; it
+# doesn't run on its own. release.yml calls it too, with for-release, to pack the files and write the notes.
+name: Check kit
+
+on:
+  workflow_call:
+    inputs:
+      for-release:
+        description: "Only for release.yml: also pack the files and write the release notes"
+        type: boolean
+        default: false
+      type:
+        description: "auto, node, rust, go, dotnet, python, make or custom"
+        type: string
+        default: auto
+      name:
+        description: "Only for releases: the project's name in the title and notes, if it isn't the repo's name"
+        type: string
+        default: ""
+      test:
+        description: "Command that runs your tests, instead of the usual one. Use none to skip tests."
+        type: string
+        default: ""
+      build:
+        description: "Command that builds the project, instead of the usual one"
+        type: string
+        default: ""
+      files:
+        description: "Only for releases: what to release, one path or pattern per line. Folders are zipped."
+        type: string
+        default: ""
+      tool-version:
+        description: "Version of Node, Python, Go or .NET to use"
+        type: string
+        default: ""
+      systems:
+        description: "What to build for: any of linux, linux-arm, windows, windows-arm, macos and macos-intel, separated by commas"
+        type: string
+        default: linux
+      working-directory:
+        description: "Folder the project is in, if it isn't the top of the repo"
+        type: string
+        default: "."
+    outputs:
+      id:
+        description: "Only for release.yml: what the names of this run's artifacts start with"
+        value: ${{ jobs.plan.outputs.id }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Everything that can be checked before spending time on builds.
+  plan:
+    name: Check and plan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    outputs:
+      type: ${{ steps.detect.outputs.type }}
+      matrix: ${{ steps.systems.outputs.matrix }}
+      several: ${{ steps.systems.outputs.several }}
+      id: ${{ steps.systems.outputs.id }}
+    env:
+      TYPE: ${{ inputs.type }}
+      NAME: ${{ inputs.name }}
+      TEST: ${{ inputs.test }}
+      BUILD: ${{ inputs.build }}
+      FILES: ${{ inputs.files }}
+      SYSTEMS: ${{ inputs.systems }}
+      FOR_RELEASE: ${{ inputs.for-release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # First, so a forgotten changelog stops the run straight away.
+      - name: Get the notes from CHANGELOG.md
+        if: inputs.for-release && github.ref_type == 'tag'
+        working-directory: ${{ github.workspace }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          heading="$version"
+          if [[ "$version" == *-* ]]; then heading="Unreleased"; fi
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::Add a CHANGELOG.md with a '## [$heading]' section"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/kit"
+          awk -v h="## [$heading]" 'index($0, h) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md > "$RUNNER_TEMP/kit/changes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/kit/changes.md"; then
+            echo "::error::CHANGELOG.md has nothing under '## [$heading]'"
+            exit 1
+          fi
+          # The project's own table of downloads, if it has one.
+          if [ -f .github/release-downloads.md ]; then cp .github/release-downloads.md "$RUNNER_TEMP/kit/downloads.md"; fi
+
+      - name: Detect the project type
+        id: detect
+        run: |
+          type="$TYPE"
+          # What's needed when the type doesn't say how to do it.
+          if [ "$FOR_RELEASE" = true ]; then
+            needed="'build' and 'files'"
+            if [ -n "$BUILD" ] && [ -n "$FILES" ]; then enough=true; else enough=false; fi
+          else
+            needed="'test' or 'build'"
+            if [ -n "$BUILD" ] || [ -n "${TEST#none}" ]; then enough=true; else enough=false; fi
+          fi
+          if [ "$type" = auto ]; then
+            found=()
+            if [ -f package.json ]; then found+=(node); fi
+            if [ -f Cargo.toml ]; then found+=(rust); fi
+            if [ -f go.mod ]; then found+=(go); fi
+            if [ -f pyproject.toml ]; then found+=(python); fi
+            if compgen -G '*.sln' > /dev/null || compgen -G '*.slnx' > /dev/null || compgen -G '*.csproj' > /dev/null; then found+=(dotnet); fi
+            # Lots of projects have a Makefile as a shortcut, so it only counts on its own.
+            if [ ${#found[@]} -eq 0 ] && [ -f Makefile ]; then found+=(make); fi
+            if [ ${#found[@]} -eq 1 ]; then
+              type="${found[0]}"
+            elif [ "$enough" = true ]; then
+              type=custom
+            elif [ ${#found[@]} -eq 0 ]; then
+              echo "::error::Couldn't tell what kind of project this is. Set $needed, or 'working-directory' if it's in a subfolder."
+              exit 1
+            else
+              echo "::error::This looks like more than one kind of project (${found[*]}). Set 'type' to the one you want, or set $needed."
+              exit 1
+            fi
+          fi
+          case "$type" in
+            node|rust|go|python|dotnet|make) ;;
+            custom)
+              if [ "$enough" = false ]; then
+                echo "::error::Type custom needs $needed"
+                exit 1
+              fi ;;
+            *) echo "::error::Unknown type '$type'"; exit 1 ;;
+          esac
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          echo "Project type: **$type**" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Choose the systems
+        id: systems
+        run: |
+          matrix=""
+          count=0
+          for system in $(echo "$SYSTEMS" | tr ',[:upper:]' ' [:lower:]'); do
+            case "$system" in
+              linux) runner=ubuntu-latest ;;
+              linux-arm) runner=ubuntu-26.04-arm ;;
+              windows) runner=windows-latest ;;
+              windows-arm) runner=windows-11-arm ;;
+              macos) runner=macos-latest ;;
+              macos-intel) runner=macos-26-intel ;;
+              *)
+                echo "::error::Unknown system '$system'. 'systems' can have linux, linux-arm, windows, windows-arm, macos and macos-intel."
+                exit 1 ;;
+            esac
+            if [[ "$matrix" == *"\"$system\""* ]]; then continue; fi
+            matrix="$matrix${matrix:+,}{\"system\":\"$system\",\"runner\":\"$runner\"}"
+            count=$((count + 1))
+          done
+          if [ "$count" -eq 0 ]; then
+            echo "::error::'systems' is empty. Name at least one, such as linux."
+            exit 1
+          fi
+          several=false
+          if [ "$count" -gt 1 ]; then several=true; fi
+          # Keeps this run's files apart if a workflow calls the kit more than once.
+          id="${NAME:-${GITHUB_REPOSITORY#*/}}"
+          {
+            echo "matrix={\"include\":[$matrix]}"
+            echo "several=$several"
+            echo "id=${id//[^A-Za-z0-9._-]/-}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check the version matches the tag
+        if: inputs.for-release && github.ref_type == 'tag'
+        env:
+          KIND: ${{ steps.detect.outputs.type }}
+        run: |
+          python3 - << 'PYTHON'
+          import glob, json, os, re, sys, tomllib
+
+          kind, tag = os.environ["KIND"], os.environ["GITHUB_REF_NAME"]
+
+          def toml(file):
+              with open(file, "rb") as f:
+                  return tomllib.load(f)
+
+          def text(file):
+              with open(file, encoding="utf-8-sig") as f:
+                  return f.read()
+
+          file = found = None
+          if kind == "node":
+              file = "package.json"
+              found = json.loads(text(file)).get("version")
+          elif kind == "rust":
+              file = "Cargo.toml"
+              data = toml(file)
+              found = data.get("package", {}).get("version")
+              if not isinstance(found, str):
+                  found = data.get("workspace", {}).get("package", {}).get("version")
+          elif kind == "python":
+              file = "pyproject.toml"
+              found = toml(file).get("project", {}).get("version")
+          elif kind == "dotnet":
+              versions = {}
+              for path in glob.glob("**/*.csproj", recursive=True) + glob.glob("Directory.Build.props"):
+                  for version in re.findall(r"<Version(?:Prefix)?>\s*([^<$\s]+)\s*</Version", text(path)):
+                      versions[version] = path
+              if len(versions) == 1:
+                  found, file = versions.popitem()
+          if not found:
+              print("No single version number to compare with the tag, so it wasn't checked.")
+              sys.exit()
+
+          def numbers(version):
+              match = re.match(r"\d+\.\d+\.\d+", version)
+              return match and match.group()
+
+          want, have = tag.removeprefix("v").split("+")[0], found.split("+")[0]
+          matches = have == want or (kind == "dotnet" and have == want + ".0")
+          # Test versions are written differently in each language (1.0.0-beta.1, 1.0.0b1), or not at all.
+          if "-" in want and numbers(want) and numbers(have) == numbers(want):
+              matches = True
+          if not matches:
+              print(f"::error::The tag is {tag}, but {file} says {found}. Set the version in {file} to match, commit it, and tag that commit.")
+              sys.exit(1)
+          print(f"{file} matches the tag: {found}")
+          PYTHON
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.for-release && github.ref_type == 'tag'
+        with:
+          name: ${{ steps.systems.outputs.id }}-plan
+          path: ${{ runner.temp }}/kit
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs your code and its dependencies, once on each system, so it only gets read access to the repo.
+  build:
+    name: Test and build (${{ matrix.system }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      KIND: ${{ needs.plan.outputs.type }}
+      SYSTEM: ${{ matrix.system }}
+      FOR_RELEASE: ${{ inputs.for-release }}
+      TEST: ${{ inputs.test }}
+      BUILD: ${{ inputs.build }}
+      FILES: ${{ inputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Rust, make and a C compiler are already on GitHub's machines.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: needs.plan.outputs.type == 'node'
+        with:
+          node-version: ${{ inputs.tool-version || 'lts/*' }}
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: needs.plan.outputs.type == 'python'
+        with:
+          python-version: ${{ inputs.tool-version || '3.x' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: needs.plan.outputs.type == 'go'
+        with:
+          go-version: ${{ inputs.tool-version || 'stable' }}
+          cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        if: needs.plan.outputs.type == 'dotnet'
+        with:
+          dotnet-version: ${{ inputs.tool-version || '10.0.x' }}
+
+      - name: Install dependencies
+        if: needs.plan.outputs.type == 'node'
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            npm install -g corepack && corepack enable
+            pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            npm install -g corepack && corepack enable
+            if [ -f .yarnrc.yml ]; then yarn install --immutable; else yarn install --frozen-lockfile; fi
+          elif [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning::No lockfile, so each build may get different dependency versions. Commit package-lock.json."
+            npm install
+          fi
+
+      - name: Test
+        run: |
+          skip() { echo "::warning::No tests were run: $1"; exit 0; }
+          if [ "$TEST" = none ]; then skip "test is set to none"; fi
+          if [ -n "$TEST" ]; then bash -e -o pipefail -c "$TEST"; exit; fi
+          case "$KIND" in
+            node)
+              script=$(node -p "require('./package.json').scripts?.test ?? ''")
+              # npm init writes a test script that only prints this and fails.
+              if [ -z "$script" ] || [[ "$script" == *"no test specified"* ]]; then skip "package.json has no test script"; fi
+              npm test ;;
+            rust) cargo test --workspace ;;
+            go) go test ./... ;;
+            dotnet) dotnet test ;;
+            python)
+              if [ ! -d tests ] && [ ! -d test ] && ! compgen -G 'test_*.py' > /dev/null; then skip "there is no tests folder"; fi
+              python -m pip install pytest .
+              python -m pytest ;;
+            make)
+              if ! grep -q '^test:' Makefile; then skip "the Makefile has no test rule"; fi
+              make test ;;
+            custom) skip "set 'test' to run some" ;;
+          esac
+
+      - name: Build
+        env:
+          OUT: ${{ runner.temp }}/kit-build
+        run: |
+          mkdir -p "$OUT"
+          if [ -n "$BUILD" ]; then bash -e -o pipefail -c "$BUILD"; exit; fi
+          if [ "$FOR_RELEASE" = false ]; then
+            # Only checks that it builds, so there's no need for finished programs, or for any build at all.
+            case "$KIND" in
+              node) npm run build --if-present ;;
+              rust) cargo build --workspace ;;
+              go) go build ./... ;;
+              dotnet) dotnet build ;;
+              python)
+                python -m pip install build
+                python -m build --outdir "$OUT" ;;
+              make) make ;;
+              custom) echo "'build' isn't set, so there's nothing to build." ;;
+            esac
+            exit
+          fi
+          case "$KIND" in
+            node)
+              if [ -z "$(node -p "require('./package.json').scripts?.build ?? ''")" ]; then
+                echo "::error::package.json has no build script. Add one, or set 'build' and 'files'."
+                exit 1
+              fi
+              npm run build ;;
+            rust)
+              if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi ;;
+            go) go build -o "$OUT/" ./... ;;
+            python)
+              python -m pip install build
+              python -m build --outdir "$OUT" ;;
+            make) make ;;
+            dotnet)
+              apps=()
+              while IFS= read -r project; do apps+=("$project"); done < <(find . -name '*.csproj' -not -path '*/obj/*' -exec grep -liE '<OutputType>(Win)?Exe</OutputType>|Sdk="Microsoft\.NET\.Sdk\.Web"' {} +)
+              if [ ${#apps[@]} -ne 1 ]; then
+                echo "::error::Expected one app project but found ${#apps[@]}. Set 'build' to a dotnet publish command, and 'files' to its output folder."
+                exit 1
+              fi
+              if [ "$RUNNER_OS" != Windows ] && grep -qi -- '-windows' "${apps[0]}"; then
+                echo "::error::This is a Windows app, so it can't be built on $SYSTEM. Set 'systems' to windows."
+                exit 1
+              fi
+              dotnet publish "${apps[0]}" -c Release -o "$OUT" ;;
+          esac
+
+      - name: Pack the files
+        if: inputs.for-release
+        env:
+          OUT: ${{ runner.temp }}/kit-build
+          DEST: ${{ runner.temp }}/kit/${{ matrix.system }}
+          SEVERAL: ${{ needs.plan.outputs.several }}
+        run: |
+          mkdir -p "$DEST"
+          version=dev
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+          name="${GITHUB_REPOSITORY#*/}-$version"
+          # Name the system if the files are tied to it, or to tell several systems' files apart.
+          case "$KIND-$SEVERAL" in
+            rust-*|go-*|make-*|dotnet-*|*-true) name="$name-$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
+          esac
+          py=python3
+          if ! command -v python3 > /dev/null; then py=python; fi
+          pack() { "$py" -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])' "$DEST/$2" "$1"; }
+          has_files() { [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; }
+
+          if [ -n "$FILES" ]; then
+            shopt -s nullglob
+            while IFS= read -r pattern; do
+              pattern="${pattern%$'\r'}"
+              if [ -z "${pattern//[[:space:]]/}" ]; then continue; fi
+              matches=()
+              while IFS= read -r match; do matches+=("$match"); done < <(compgen -G "$pattern" || true)
+              if [ ${#matches[@]} -eq 0 ]; then
+                echo "::error::Nothing matches '$pattern' in 'files'"
+                exit 1
+              fi
+              for match in "${matches[@]}"; do
+                base="$(basename "$match")"
+                if [ -d "$match" ]; then target="$name-$base.zip"; else target="$base"; fi
+                if [ -e "$DEST/$target" ]; then
+                  echo "::error::Two things in 'files' would both be called $target"
+                  exit 1
+                fi
+                if [ -d "$match" ]; then pack "$match" "$name-$base"; else cp "$match" "$DEST/"; fi
+              done
+            done <<< "$FILES"
+          else
+            case "$KIND" in
+              node)
+                for folder in dist build out; do
+                  if has_files "$folder"; then pack "$folder" "$name"; break; fi
+                done ;;
+              rust)
+                for file in target/release/*; do
+                  case "$file" in *.d|*.rlib|*.so|*.dylib|*.dll|*.pdb) continue ;; esac
+                  if [ -f "$file" ] && [ -x "$file" ]; then cp "$file" "$OUT/"; fi
+                done
+                if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+              make)
+                # Programs that make created, rather than scripts that were already in the repo.
+                while IFS= read -r file; do
+                  if [ -f "$file" ] && [ -x "$file" ] && grep -qE '^(ELF|Mach-O|PE32).*executable' <<< "$(file -b "$file")"; then cp "$file" "$OUT/"; fi
+                done < <(git -c core.quotePath=false ls-files --others)
+                if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+              python) cp "$OUT"/* "$DEST/" ;;
+              go|dotnet) if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+            esac
+          fi
+
+          if ! has_files "$DEST"; then
+            echo "::error::The build worked, but I couldn't find what to release. Set 'files' to the file or folder it makes."
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.for-release
+        with:
+          name: ${{ needs.plan.outputs.id }}-build-${{ matrix.system }}
+          path: ${{ runner.temp }}/kit
+          if-no-files-found: error
+          retention-days: 1
+
+  # For a release, and only if every system's build worked. It puts their files together and writes the notes:
+  # what's new, then a table of downloads.
+  collect:
+    name: Collect the files
+    needs: [plan, build]
+    if: inputs.for-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: ${{ needs.plan.outputs.id }}-build-*
+          path: builds
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: github.ref_type == 'tag'
+        with:
+          name: ${{ needs.plan.outputs.id }}-plan
+          path: plan
+
+      # A project can write its own table in .github/release-downloads.md, where VERSION stands for
+      # the version number.
+      - name: Collect the files and write the notes
+        env:
+          KIND: ${{ needs.plan.outputs.type }}
+          SEVERAL: ${{ needs.plan.outputs.several }}
+          NAME: ${{ inputs.name }}
+        run: |
+          python3 - << 'PYTHON'
+          import filecmp, hashlib, os, re, shutil, sys
+
+          kind, several = os.environ["KIND"], os.environ["SEVERAL"] == "true"
+          name = os.environ["NAME"] or os.environ["GITHUB_REPOSITORY"].split("/")[1]
+          SYSTEMS = {"linux": ("Linux", "X64"), "linux-arm": ("Linux", "ARM64"), "windows": ("Windows", "X64"),
+                     "windows-arm": ("Windows", "ARM64"), "macos": ("macOS", "ARM64"), "macos-intel": ("macOS", "X64")}
+
+          def stop(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          def ending(file):
+              return ".tar.gz" if file.lower().endswith(".tar.gz") else os.path.splitext(file)[1].lower()
+
+          # Python packages that are the same whichever system made them.
+          def portable(file):
+              return file.endswith("-any.whl") or (kind == "python" and ending(file) == ".tar.gz")
+
+          os.makedirs("release/files")
+          made = {}
+          for system in SYSTEMS:
+              if not os.path.isdir(f"builds/{system}"):
+                  continue
+              for file in sorted(os.listdir(f"builds/{system}")):
+                  source, target = f"builds/{system}/{file}", f"release/files/{file}"
+                  if file not in made:
+                      shutil.copyfile(source, target)
+                      made[file] = [system]
+                  elif portable(file) or filecmp.cmp(source, target, shallow=False):
+                      made[file].append(system)
+                  else:
+                      stop(f"{made[file][0]} and {system} both made {file}, with different contents. Put the system in the file's name.")
+          files = sorted(made)
+
+          # Lets people check that their download is complete and unchanged.
+          with open("release/files/SHA256SUMS.txt", "w", encoding="utf-8") as sums:
+              for file in files:
+                  with open(f"release/files/{file}", "rb") as f:
+                      sums.write(f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {file}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("Files:\n\n```\n" + "\n".join(files) + "\n```\n")
+          print("\n".join(files))
+
+          if os.environ["GITHUB_REF_TYPE"] != "tag":
+              sys.exit()
+
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          INSTALLERS = {".dmg": "macOS", ".pkg": "macOS", ".exe": "Windows", ".msi": "Windows",
+                        ".deb": "Linux", ".rpm": "Linux", ".appimage": "Linux"}
+          DISTRIBUTIONS = {".deb": "Ubuntu / Debian / Mint", ".rpm": "Fedora / RHEL / SUSE",
+                           ".appimage": "All Distributions (Portable)"}
+          CHIPS = {("macOS", "ARM64"): "Apple Silicon (M1 and later)", ("macOS", "X64"): "Intel",
+                   ("Windows", "X64"): "64-bit Windows"}
+          # Two formats of the same download share a row. The first is the primary one.
+          FORMATS = [(".exe", ".msi"), (".dmg", ".pkg"), (".whl", ".tar.gz")]
+          ORDER = ["macOS", "Windows", "Linux"]
+
+          def platform(file):
+              end = ending(file)
+              system, chip = SYSTEMS[made[file][0]]
+              if end in INSTALLERS:
+                  system = INSTALLERS[end]
+              elif portable(file) or len(made[file]) > 1:
+                  return "Any", "Any"
+              elif not several and kind == "node":
+                  return "Any", "Any"
+              elif not several and kind == "custom":
+                  return "Not specified", "Not specified"
+              if end in DISTRIBUTIONS:
+                  return system, DISTRIBUTIONS[end]
+              if re.search("aarch64|arm64", file.lower()):
+                  chip = "ARM64"
+              elif re.search("x86_64|amd64|x64", file.lower()):
+                  chip = "X64"
+              return system, CHIPS.get((system, chip), {"X64": "64-bit (x64)", "ARM64": "64-bit ARM"}[chip])
+
+          if os.path.isfile("plan/downloads.md"):
+              with open("plan/downloads.md", encoding="utf-8-sig") as f:
+                  text = f.read()
+              table = "\n".join(line for line in text.splitlines() if line.lstrip().startswith("|"))
+              named = re.findall(r"[^\s|`\[\]()]*VERSION[^\s|`\[\]()]*", table)
+              missing = sorted({n.replace("VERSION", version) for n in named} - set(files))
+              if missing:
+                  stop(f".github/release-downloads.md names files this release doesn't have: {', '.join(missing)}. It has: {', '.join(files)}")
+              downloads = text.replace("VERSION", version).strip()
+          else:
+              rows = []
+              second = {pair[1] for pair in FORMATS}
+              for file in sorted(files, key=lambda f: (ending(f) in second, f)):
+                  where = platform(file)
+                  for row in rows:
+                      if row[0] == where and not row[2] and (ending(row[1]), ending(file)) in FORMATS:
+                          row[2] = file
+                          break
+                  else:
+                      rows.append([where, file, ""])
+              rows.sort(key=lambda r: ORDER.index(r[0][0]) if r[0][0] in ORDER else len(ORDER))
+              downloads = "\n".join([
+                  f"### {name} Downloads", "",
+                  "Select the file that matches your operating system and hardware architecture:", "",
+                  "| Operating System | Architecture / Distribution | Primary Download | Alternative Format |",
+                  "| :--- | :--- | :--- | :--- |",
+              ] + ["| " + " | ".join(c.replace("|", "\\|") for c in (*where, first, other)) + " |" for where, first, other in rows])
+
+          with open("plan/changes.md", encoding="utf-8") as f:
+              changes = f.read().strip()
+          with open("release/notes.md", "w", encoding="utf-8") as f:
+              f.write(f"## What's new:\n\n{changes}\n\n{downloads}\n")
+          PYTHON
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ needs.plan.outputs.id }}-release
+          path: release
+          if-no-files-found: error

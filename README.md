@@ -1,7 +1,11 @@
 # gh-release-kit
 
-One release workflow that any project can use. Push a version tag and it tests, builds and packs the
-project on the systems you choose, then makes a draft release. You check the draft and press Publish.
+Two workflows that any project can use, together or on their own:
+
+- **Release:** push a version tag and it tests, builds and packs the project on the systems you choose, then
+  makes a draft release. You check the draft and press Publish.
+- **Check:** tests and builds the project whenever `main` changes or someone opens a pull request, so you
+  find out about problems before release day.
 
 ## The five steps
 
@@ -21,6 +25,9 @@ project on the systems you choose, then makes a draft release. You check the dra
    practice run: it tests and builds, but makes no release. The files are at the bottom of the run's page,
    in the download ending in `-release`.
 
+To check every change too, copy `examples/check.yml` to `.github/workflows/check.yml`. It needs no
+changelog.
+
 ## Release a version
 
 1. Set the project's own version number, if it has one (see [Version check](#version-check)).
@@ -39,7 +46,7 @@ Never change a published version. Fix the problem and release the next one.
 
 ## Choose the systems
 
-It builds for Linux only, unless the project's `release.yml` says otherwise:
+It builds for Linux only, unless the project's `release.yml` or `check.yml` says otherwise:
 
 ```yaml
     with:
@@ -66,6 +73,21 @@ Linux programs are built on GitHub's newest Ubuntu, so they may not start on muc
 
 GitHub sometimes runs out of Macs, and drops jobs that wait too long. If a run stops with "The job was not
 acquired by Runner", open it in **Actions** and choose **Re-run failed jobs**. The jobs that passed are kept.
+
+## Check every change
+
+The check uses the same detection, commands and settings as a release, but keeps no files. It's quicker: it
+skips packing, and doesn't stop if a Node project has no build script. If detection can't tell what the
+project is, setting `test` or `build` is enough.
+
+It only reports: you get a green tick or a red cross, and can still push straight to `main`. To block changes
+that fail, or require pull requests, turn on branch protection in the project's settings on GitHub.
+
+`examples/check.yml` skips changes that only touch Markdown files. If you make the check required before
+merging, remove its `paths-ignore` lines, or those pull requests will wait forever.
+
+To save time, check on Linux only and leave the other systems for releases, unless the code behaves
+differently on each.
 
 ## Version check
 
@@ -129,7 +151,8 @@ much bigger, add this to a `<PropertyGroup>` in the app's `.csproj`:
 
 ## Settings
 
-All optional, under `with:` in the project's `release.yml`.
+All optional, under `with:` in the project's `release.yml` or `check.yml`. `name` and `files` only matter for
+releases.
 
 | Setting | Use it when |
 | --- | --- |
@@ -148,8 +171,8 @@ All optional, under `with:` in the project's `release.yml`.
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
 
-Everything else is built on GitHub by the Samples workflow whenever the release workflow changes. It checks
-that the sample projects build and get packed, but doesn't start the finished programs. The draft step has
+Everything else is built on GitHub by the Samples workflow whenever `check.yml` or `release.yml`
+changes. It checks that the sample projects build and get packed, but doesn't start the finished programs. The draft step has
 its own test, `tests/test_draft.py`, which is run by hand.
 
 ## What it doesn't do

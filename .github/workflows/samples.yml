@@ -6,11 +6,13 @@ on:
   push:
     branches: [main]
     paths:
+      - .github/workflows/check.yml
       - .github/workflows/release.yml
       - .github/workflows/samples.yml
       - tests/samples/**
   pull_request:
     paths:
+      - .github/workflows/check.yml
       - .github/workflows/release.yml
       - .github/workflows/samples.yml
       - tests/samples/**
@@ -40,3 +42,11 @@ jobs:
       name: sample-${{ matrix.sample }}
       systems: ${{ matrix.systems }}
       working-directory: tests/samples/${{ matrix.sample }}
+
+  # release.yml has already built every sample through check.yml, so one is enough to test calling it
+  # the way a project does, with read access only.
+  check:
+    name: check
+    uses: ./.github/workflows/check.yml
+    with:
+      working-directory: tests/samples/node

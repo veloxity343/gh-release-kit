@@ -1,8 +1,8 @@
 # gh-release-kit
 
-One reusable GitHub Actions workflow that tests, builds and packs a project on the systems it chooses,
-then makes a draft release. Projects share this workflow, so a mistake here can break all of their
-releases. Keep it small, predictable and easy to follow.
+Two reusable GitHub Actions workflows. One tests and builds a project on the systems it chooses, and the
+other does that, then makes a draft release. Projects share them, so a mistake here can break all of their
+checks and releases. Keep it small, predictable and easy to follow.
 
 ## Core Rules
 
@@ -16,21 +16,23 @@ releases. Keep it small, predictable and easy to follow.
 
 ## Layout
 
-- `.github/workflows/release.yml`: the whole implementation. It only runs when a project calls it.
+- `.github/workflows/check.yml`: detects, tests, builds and packs. Projects call it to check every change.
+- `.github/workflows/release.yml`: calls `check.yml` with `for-release`, then makes the draft.
 - `.github/workflows/test.yml`: lints the workflows and runs `tests/test_steps.py`, on every change.
-- `.github/workflows/samples.yml`: builds the samples with the kit, only when `release.yml`, the samples or
-  this file changes.
+- `.github/workflows/samples.yml`: builds the samples with the kit, only when `check.yml`, `release.yml`,
+  the samples or this file changes.
 - `tests/test_steps.py`: runs the workflow's scripts on made-up projects, without GitHub.
 - `tests/test_draft.py`: makes a real draft release on GitHub, checks it, and deletes it.
 - `tests/samples/`: one tiny real project of each type, which `samples.yml` builds.
 - `.github/dependabot.yml`: suggests new versions of the pinned actions once a month.
-- `examples/release.yml`: the short file a project copies. It calls the workflow at `@v1`.
+- `examples/release.yml` and `examples/check.yml`: the short files a project copies. They call the kit at
+  `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
 - `README.md`: the guide for people using the kit.
 
-## How the Workflow Works
+## How It Works
 
-Four jobs run in order:
+For a release, four jobs run in order. The first three are in `check.yml`:
 
 1. **`plan`** checks everything it can before any build starts:
    - On a tag, it copies that version's section from `CHANGELOG.md`. Tags with a dash, such as
@@ -44,10 +46,13 @@ Four jobs run in order:
 3. **`collect`** runs only if every build worked. It puts the files together, adds `SHA256SUMS.txt`, and
    on a tag writes the notes. The downloads table comes from the project's
    `.github/release-downloads.md`, or is made from the files.
-4. **`draft`** runs only on a tag. It stops if the version is already published, then makes the draft
+4. **`draft`**, in `release.yml`, runs only on a tag. It stops if the version is already published, then makes the draft
    with `softprops/action-gh-release`.
 
 A run without a tag is a practice run: `plan`, `build` and `collect`, with no notes and no release.
+
+For a check, only `plan` and `build` run. They skip everything about tags, packing and artifacts, and use
+quicker build commands. Anything only a release needs must depend on `for-release`.
 
 ## Security
 
@@ -96,17 +101,17 @@ A run without a tag is a practice run: `plan`, `build` and `collect`, with no no
 
 When behaviour or a setting changes, update these together:
 
-- the input's description in `.github/workflows/release.yml`
+- the setting in `check.yml` and in `release.yml`, which passes it on
 - the tables in `README.md`
-- the commented settings in `examples/release.yml`
+- the commented settings in `examples/release.yml` and `examples/check.yml`
 
 ## Verification
 
 1. Run `python tests/test_steps.py`. It takes seconds and needs bash, git and PyYAML.
-2. Open a pull request. **Test** lints the workflows and runs the same tests. If `release.yml` or the
-   samples changed, **Samples** also builds every sample on real machines. To build them at any other time,
+2. Open a pull request. **Test** lints the workflows and runs the same tests. If `check.yml`,
+   `release.yml` or the samples changed, **Samples** also builds every sample on real machines. To build them at any other time,
    run it from the Actions tab.
-3. If the notes or the `draft` job changed, or `softprops/action-gh-release` was updated, run
+3. If the notes, `collect` or `draft` changed, or `softprops/action-gh-release` was updated, run
    `python tests/test_draft.py`. The other tests can't cover this job. It needs `gh` and write access to
    the repo, because it pushes a temporary tag, which it deletes along with the draft.
 
