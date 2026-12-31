@@ -8,6 +8,11 @@ on:
   pull_request:
   workflow_dispatch: # to test a branch before opening a pull request
 
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -15,6 +20,7 @@ jobs:
   steps:
     name: Lint and test the steps
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

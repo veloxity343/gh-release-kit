@@ -8,6 +8,7 @@
 #   ... | bash -s -- check scan
 #   ... | bash -s -- --systems "linux, windows, macos"
 #
+# If the project already has its own release or scan workflow, it leaves that one out unless you name it.
 # It finds the project's main branch by itself, whichever branch you're on. If it can't, it asks for --branch.
 set -euo pipefail
 
@@ -34,15 +35,34 @@ main_branch() {
   if [ "$(wc -l <<< "$found")" -eq 1 ]; then echo "$found"; fi
 }
 
+# Prints a workflow that already does the same job as the kit's release or scan, if there is one.
+already() {
+  local file pattern
+  case "$1" in
+    release) pattern='action-gh-release|gh release create|create-release|release-action|goreleaser|tauri-action|semantic-release|release-please|gh-release-kit/.github/workflows/release.yml' ;;
+    scan) pattern='codeql-action|semgrep|gh-release-kit/.github/workflows/scan.yml' ;;
+    *) return ;;
+  esac
+  for file in .github/workflows/*.yml .github/workflows/*.yaml; do
+    if [ -f "$file" ] && [ "$file" != ".github/workflows/$1.yml" ] && grep -qE "$pattern" "$file"; then echo "$file"; return; fi
+  done
+}
+
 # Everything is in a function, so a download that's cut short doesn't run half a script.
 main() {
-  local workflows="" systems="" branch="" current top name path text
+  local workflows="" systems="" branch="" current top name path text named=true other system
   while [ $# -gt 0 ]; do
     case "$1" in
       check|scan|release) workflows="$workflows $1" ;;
       --systems)
         systems="${2:-}"
-        if ! [[ "$systems" =~ ^[a-z,\ -]+$ ]]; then stop "Put the systems after --systems, such as --systems \"linux, windows\""; fi
+        if [ -z "${systems//[, ]/}" ]; then stop "Put the systems after --systems, such as --systems \"linux, windows\""; fi
+        for system in $(tr ',' ' ' <<< "$systems"); do
+          case "$system" in
+            linux|linux-arm|windows|windows-arm|macos|macos-intel) ;;
+            *) stop "Unknown system '$system'. Use linux, linux-arm, windows, windows-arm, macos or macos-intel." ;;
+          esac
+        done
         shift ;;
       --branch)
         branch="${2:-}"
@@ -52,7 +72,7 @@ main() {
     esac
     shift
   done
-  workflows="${workflows:-check scan release}"
+  if [ -z "$workflows" ]; then named=false workflows="check scan release"; fi
   if [ -n "$systems" ] && [[ " $workflows " != *" release "* ]]; then stop "--systems is for release, which you didn't choose."; fi
 
   top="$(git rev-parse --show-toplevel 2> /dev/null)" || stop "Run this inside a project that uses git. For a new one, run 'git init' first."
@@ -65,6 +85,13 @@ main() {
   for name in $workflows; do
     path=".github/workflows/$name.yml"
     if [ -e "$path" ]; then echo "Kept   $path, which was already there"; continue; fi
+    other="$(already "$name")"
+    if [ -n "$other" ] && [ "$named" = false ]; then
+      echo "Left out $name, because $other looks like it already does that. To add it anyway, put $name after 'bash -s --'."
+      continue
+    elif [ -n "$other" ]; then
+      echo "Note: $other looks like it does the same as $name, so both could run."
+    fi
     text="$(curl -fsSL "$KIT/examples/$name.yml")" || stop "Couldn't download $name.yml. Check your connection and try again."
     text="$(grep -v '^# Copy to ' <<< "$text" | sed "s|branches: \[main\]|branches: [\"$branch\"]|")"
     if [ "$name" = release ] && [ -n "$systems" ]; then
@@ -73,7 +100,7 @@ main() {
     printf '%s\n' "$text" > "$path"
     echo "Added  $path"
   done
-  if [[ " $workflows " == *" release "* ]]; then
+  if grep -qs 'gh-release-kit/' .github/workflows/release.yml && [[ " $workflows " == *" release "* ]]; then
     if [ -e CHANGELOG.md ]; then
       echo "Kept   CHANGELOG.md, which was already there"
     else

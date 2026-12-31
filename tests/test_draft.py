@@ -20,6 +20,11 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       systems: linux, windows
+      build: npm run build && echo hi > "My App.txt" && echo hi > .hidden.txt
+      files: |
+        dist
+        My App.txt
+        .hidden.txt
 """
 
 
@@ -51,11 +56,11 @@ def check(repo, tag, folder):
     expect("the run passed", wait_for_run(repo, tag), "success")
     release = json.loads(run("gh", "release", "view", tag, "-R", repo, "--json", "isDraft,isPrerelease,name,body,assets"))
     name = repo.split("/")[1]
-    zips = [f"{name}-{tag}-linux-x64.zip", f"{name}-{tag}-windows-x64.zip"]
+    zips = [f"{name}-{tag}-linux-x64-dist.zip", f"{name}-{tag}-windows-x64-dist.zip"]
     expect("it's a draft", release["isDraft"], True)
     expect("it's a pre-release", release["isPrerelease"], True)
     expect("title", release["name"], f"{name} {tag}")
-    expect("files", sorted(asset["name"] for asset in release["assets"]), sorted(["SHA256SUMS.txt", *zips]))
+    expect("files", sorted(asset["name"] for asset in release["assets"]), sorted(["SHA256SUMS.txt", "My.App.txt", "hidden.txt", *zips]))
     expect("notes", release["body"].replace("\r\n", "\n").strip(), f"""## What's new:
 
 - Write changes here as you make them
@@ -67,7 +72,9 @@ Select the file that matches your operating system and hardware architecture:
 | Operating System | Architecture / Distribution | Primary Download | Alternative Format |
 | :--- | :--- | :--- | :--- |
 | Windows | 64-bit Windows | {zips[1]} |  |
-| Linux | 64-bit (x64) | {zips[0]} |  |""")
+| Linux | 64-bit (x64) | {zips[0]} |  |
+| Any | Any | My.App.txt |  |
+| Any | Any | hidden.txt |  |""")
     run("gh", "release", "download", tag, "-R", repo, "-D", str(folder))
     run("sha256sum", "-c", "--quiet", "SHA256SUMS.txt", cwd=folder)
     print("ok: downloads match their checksums")

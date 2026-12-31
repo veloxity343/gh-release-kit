@@ -22,3 +22,4 @@ jobs:
     #   tool-version: "24"
     #   systems: linux, windows, macos
     #   working-directory: frontend
+    #   timeout: 120

@@ -20,15 +20,16 @@ Three workflows that any project can use, together or on their own:
 
 ## Add it to a project
 
-Run this inside the project, then commit and push the files it adds:
+Run this inside the project, then commit and push the files it adds. It needs bash, so on Windows use Git Bash
+or WSL:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/veloxity343/gh-release-kit/v1/setup.sh | bash
 ```
 
 It adds all three workflows and a starter changelog, set up for the project's main branch. It never
-overwrites, commits or pushes anything. To choose the workflows, or the systems to release for, add them to
-the end:
+overwrites, commits or pushes anything. If the project already has its own release or scan workflow, it leaves
+that one out and says so. To choose the workflows, or the systems to release for, add them to the end:
 
 ```
 ... | bash -s -- check scan
@@ -38,9 +39,10 @@ the end:
 You can run it from any branch. It asks GitHub which one is the main branch, and if it can't tell, it stops and
 asks you to add `--branch` with the name.
 
-Check and Scan start by themselves once the files are on the main branch, or in a pull request. To try Release, open the **Actions** tab and choose
-**Release**, then **Run workflow**. This is a practice run: it tests and builds, but makes no release. The files
-are at the bottom of the run's page, in the download ending in `-release`.
+Check and Scan start by themselves once the files are on the main branch, or in a pull request. To try
+Release, open the **Actions** tab and choose **Release**, then **Run workflow**. This is a practice run: it
+tests and builds, but makes no release. The files are at the bottom of the run's page, in the download ending
+in `-release`.
 
 To do it by hand instead, copy the files you want from `examples/` into `.github/workflows/`. Release also needs
 a `CHANGELOG.md` at the top of the project.
@@ -60,6 +62,12 @@ a `CHANGELOG.md` at the top of the project.
 
 Tags with a dash, such as `v1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 Never change a published version. Fix the problem and release the next one.
+
+While it's still a draft, you can delete the tag, push it again and get an updated draft. Files from the earlier
+try are replaced or removed, but anything you attached by hand stays.
+
+GitHub doesn't allow spaces and most symbols in the names of release files, so `My App.exe` becomes
+`My.App.exe`.
 
 ## Choose the systems
 
@@ -103,6 +111,8 @@ that fail, or require pull requests, turn on branch protection in the project's 
 `examples/check.yml` skips changes that only touch Markdown files. If you make the check required before
 merging, remove its `paths-ignore` lines, or those pull requests will wait forever.
 
+A newer push to the same branch or pull request cancels the older check, and the same goes for scans.
+
 To save time, check on Linux only and leave the other systems for releases, unless the code behaves
 differently on each.
 
@@ -110,13 +120,17 @@ differently on each.
 
 The scan uses [CodeQL](https://codeql.github.com), GitHub's own scanner. It finds the languages in the project
 by itself: C and C++, C#, Go, JavaScript and TypeScript, Python, Rust, and GitHub workflows. To choose them,
-set `languages`.
+set `languages`. If the project has code in a common language it can't scan, such as Java or Swift, it warns you,
+or stops if that's all there is.
 
 Findings go to the project's **Security** tab, under **Code scanning**, and show on pull requests. They don't
 fail the run. Look at each one and either fix it or dismiss it with a reason. No findings doesn't prove the
 code is safe.
 
-- It's free for public repos. Private ones need GitHub's paid Code Security.
+- It's free for public repos. Private ones need GitHub's paid Code Security, so it skips them with a warning. If
+  you have it, set `private: true`.
+- GitHub pauses the weekly scan of a public repo after 60 days without activity. To start it again, open the
+  workflow in the **Actions** tab.
 - It can't run alongside CodeQL's **default setup** in the project's settings. Use one or the other.
 
 ## Version check
@@ -182,7 +196,7 @@ much bigger, add this to a `<PropertyGroup>` in the app's `.csproj`:
 ## Settings
 
 All optional, under `with:` in the project's `release.yml` or `check.yml`. `name` and `files` only matter for
-releases. The scan's only setting is `languages`.
+releases. The scan only has `languages` and `private`.
 
 | Setting | Use it when |
 | --- | --- |
@@ -191,19 +205,22 @@ releases. The scan's only setting is `languages`.
 | `test` | The test command is different. `none` skips tests |
 | `build` | The build command is different |
 | `files` | It can't find what to release. One path per line; folders are zipped |
-| `tool-version` | The project needs a certain Node, Python, Go or .NET version |
+| `tool-version` | The project needs a certain Node, Python, Go or .NET version, and has no `.nvmrc`, `.node-version`, `.python-version` or `global.json` that says so |
 | `systems` | You want more than Linux, or something else (see [Choose the systems](#choose-the-systems)) |
 | `working-directory` | The project is in a subfolder |
+| `timeout` | The tests and build need more than 60 minutes on one system |
 
 ## Not yet tested
 
-- Stopping when the version is already published
+- Using the kit from another repo. So far it has only run inside this one
+- On GitHub itself: stopping when the version is already published, removing files from an earlier draft, skipping
+  private repos, and using a project's own version file. The scripts for these are tested without GitHub
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
 
 Everything else is built on GitHub by the Samples workflow whenever `check.yml` or `release.yml`
-changes. It checks that the sample projects build and get packed, but doesn't start the finished programs. The draft step has
-its own test, `tests/test_draft.py`, which is run by hand.
+changes. It checks that the sample projects build and get packed, but doesn't start the finished programs. The
+draft step has its own test, `tests/test_draft.py`, which is run by hand.
 
 ## What it doesn't do
 

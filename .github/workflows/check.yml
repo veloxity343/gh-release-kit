@@ -41,6 +41,10 @@ on:
         description: "Folder the project is in, if it isn't the top of the repo"
         type: string
         default: "."
+      timeout:
+        description: "Minutes each system's tests and build can take before they're stopped"
+        type: number
+        default: 60
     outputs:
       id:
         description: "Only for release.yml: what the names of this run's artifacts start with"
@@ -54,6 +58,7 @@ jobs:
   plan:
     name: Check and plan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -250,6 +255,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.timeout }}
     defaults:
       run:
         shell: bash
@@ -266,25 +272,60 @@ jobs:
         with:
           persist-credentials: false
 
+      # The tool-version setting, or the project's own version file, or a recent version.
+      - name: Choose the tool version
+        id: tool
+        env:
+          TOOL_VERSION: ${{ inputs.tool-version }}
+          FOLDER: ${{ inputs.working-directory }}
+        run: |
+          names="" usual=""
+          case "$KIND" in
+            node) names=".nvmrc .node-version" usual="lts/*" ;;
+            python) names=".python-version" usual="3.x" ;;
+            go) usual="stable" ;; # Go gets a newer version by itself if go.mod asks for one
+            dotnet) names="global.json" usual="10.0.x" ;;
+          esac
+          file=""
+          for folder in "$FOLDER" .; do
+            for name in $names; do
+              path="$GITHUB_WORKSPACE/$folder/$name"
+              if [ -n "$file" ] || [ ! -f "$path" ]; then continue; fi
+              # global.json can be there for other reasons.
+              if [ "$name" = global.json ] && ! grep -q '"sdk"' "$path"; then continue; fi
+              file="$folder/$name"
+            done
+          done
+          version="$TOOL_VERSION"
+          if [ -z "$version" ] && [ -z "$file" ]; then version="$usual"; fi
+          # .NET always obeys global.json, so it needs that version even if the setting asks for another.
+          if [ -n "$version" ] && [ "$KIND" != dotnet ]; then file=""; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "Version: ${version:-from $file}"
+
       # Rust, make and a C compiler are already on GitHub's machines.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: needs.plan.outputs.type == 'node'
         with:
-          node-version: ${{ inputs.tool-version || 'lts/*' }}
+          node-version: ${{ steps.tool.outputs.version }}
+          node-version-file: ${{ steps.tool.outputs.file }}
           package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         if: needs.plan.outputs.type == 'python'
         with:
-          python-version: ${{ inputs.tool-version || '3.x' }}
+          python-version: ${{ steps.tool.outputs.version }}
+          python-version-file: ${{ steps.tool.outputs.file }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         if: needs.plan.outputs.type == 'go'
         with:
-          go-version: ${{ inputs.tool-version || 'stable' }}
+          go-version: ${{ steps.tool.outputs.version }}
           cache: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         if: needs.plan.outputs.type == 'dotnet'
         with:
-          dotnet-version: ${{ inputs.tool-version || '10.0.x' }}
+          dotnet-version: ${{ steps.tool.outputs.version }}
+          global-json-file: ${{ steps.tool.outputs.file }}
 
       - name: Install dependencies
         if: needs.plan.outputs.type == 'node'
@@ -449,6 +490,7 @@ jobs:
         with:
           name: ${{ needs.plan.outputs.id }}-build-${{ matrix.system }}
           path: ${{ runner.temp }}/kit
+          include-hidden-files: true # or files such as .env.example would go missing
           if-no-files-found: error
           retention-days: 1
 
@@ -459,6 +501,7 @@ jobs:
     needs: [plan, build]
     if: inputs.for-release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -498,13 +541,23 @@ jobs:
           def portable(file):
               return file.endswith("-any.whl") or (kind == "python" and ending(file) == ".tar.gz")
 
+          # GitHub renames files with spaces and most symbols when they're uploaded, so the notes and checksums
+          # would be wrong. This gives them safe names first.
+          def safe(file):
+              return re.sub(r"[^A-Za-z0-9_+-]+", ".", file).strip(".")
+
           os.makedirs("release/files")
           made = {}
           for system in SYSTEMS:
               if not os.path.isdir(f"builds/{system}"):
                   continue
-              for file in sorted(os.listdir(f"builds/{system}")):
-                  source, target = f"builds/{system}/{file}", f"release/files/{file}"
+              for original in sorted(os.listdir(f"builds/{system}")):
+                  file = safe(original)
+                  source, target = f"builds/{system}/{original}", f"release/files/{file}"
+                  if not file or system in made.get(file, []):
+                      stop(f"GitHub can't keep the name {original}. Rename it, using letters, numbers, dots and dashes.")
+                  if file != original:
+                      print(f"Renamed {original} to {file}")
                   if file not in made:
                       shutil.copyfile(source, target)
                       made[file] = [system]

@@ -28,7 +28,8 @@ here can break all of their checks and releases. Keep it small, predictable and 
 - `tests/samples/`: one tiny real project of each type, which `samples.yml` builds.
 - `.github/dependabot.yml`: suggests new versions of the pinned actions once a month.
 - `setup.sh`: adds the files in `examples/` to a project. It must never overwrite, commit or
-  push, or assume that the current branch is the main one.
+  push, or assume that the current branch is the main one. It leaves out a release or scan workflow if the
+  project already has its own.
 - `examples/release.yml`, `examples/check.yml` and `examples/scan.yml`: the short files a project copies. They
   call the kit at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
@@ -46,12 +47,15 @@ For a release, four jobs run in order. The first three are in `check.yml`:
    - It turns `systems` into the list of machines for `build`.
    - On a tag, it checks that the project's version number matches.
 2. **`build`** runs once for each system. It tests, builds and packs, using the usual commands for the
-   type or the project's own `test` and `build`.
-3. **`collect`** runs only if every build worked. It puts the files together, adds `SHA256SUMS.txt`, and
+   type or the project's own `test` and `build`. The tool version comes from `tool-version`, then the
+   project's version file, then a recent one.
+3. **`collect`** runs only if every build worked. It puts the files together, gives them names that GitHub
+   won't change, adds `SHA256SUMS.txt`, and
    on a tag writes the notes. The downloads table comes from the project's
    `.github/release-downloads.md`, or is made from the files.
 4. **`draft`**, in `release.yml`, runs only on a tag. It stops if the version is already published, then
-   makes the draft with `softprops/action-gh-release`.
+   makes the draft with `softprops/action-gh-release`. If there's a draft already, it first removes the kit's
+   own files that aren't in this version, and nothing that was added by hand.
 
 A run without a tag is a practice run: `plan`, `build` and `collect`, with no notes and no release.
 
@@ -62,7 +66,9 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 
 - `build` runs the project's code and dependencies, so it only gets `contents: read`.
 - `plan` and `collect` read the project's files but never run its code.
-- `scan` can write findings to the Security tab, and nothing else. Findings never fail the run.
+- `scan` can write findings to the Security tab, and nothing else. Findings never fail the run, but a scan that
+  misses the project's code must say so.
+- Every job needs `timeout-minutes`, so a stuck one can't use hours of someone's Actions minutes.
 - `draft` is the only job with `contents: write`. It must never check out or run project code.
 - Pin every action to a full commit ID, with its version in a comment. Read the release notes before
   updating one.
@@ -90,8 +96,8 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 ## Systems
 
 - Projects choose their systems. The default stays `linux`: never build for more than was asked.
-- The list is in three places: the `systems` description, `Choose the systems`, and `SYSTEMS` in
-  `collect`. Update `MACHINES` in `tests/test_steps.py` too, so the new one is tested.
+- The list is in four places: the `systems` description, `Choose the systems`, `SYSTEMS` in `collect`, and
+  `setup.sh`. Update `MACHINES` in `tests/test_steps.py` too, so the new one is tested.
 - Prefer GitHub's `-latest` machine names. The others have a version in them, so check now and then that
   GitHub still offers them.
 
@@ -113,8 +119,7 @@ When behaviour or a setting changes, update these together:
 
 ## Verification
 
-1. Run `python tests/test_steps.py`. It takes seconds and needs bash, curl, git and
-   PyYAML.
+1. Run `python tests/test_steps.py`. It takes seconds and needs bash, curl, git and PyYAML.
 2. Open a pull request, which starts the tests that fit the change. You can also start each one from the
    Actions tab.
    - **Test** always runs. It lints the workflows and `setup.sh`, and runs the same tests as step 1.

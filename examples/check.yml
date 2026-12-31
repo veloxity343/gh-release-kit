@@ -8,6 +8,11 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
 
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     permissions:
@@ -21,3 +26,4 @@ jobs:
     #   tool-version: "24"
     #   systems: linux, windows, macos
     #   working-directory: frontend
+    #   timeout: 120

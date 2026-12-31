@@ -10,6 +10,11 @@ on:
   schedule:
     - cron: "23 5 * * 1" # Mondays, because new kinds of vulnerability turn up in code that hasn't changed
 
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scan:
     permissions:
@@ -19,3 +24,4 @@ jobs:
     # Optional. Remove the # to choose the languages instead of finding them automatically.
     # with:
     #   languages: python, javascript-typescript
+    #   private: true

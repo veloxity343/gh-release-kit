@@ -39,6 +39,10 @@ on:
         description: "Folder the project is in, if it isn't the top of the repo"
         type: string
         default: "."
+      timeout:
+        description: "Minutes each system's tests and build can take before they're stopped"
+        type: number
+        default: 60
 
 permissions:
   contents: read
@@ -57,6 +61,7 @@ jobs:
       tool-version: ${{ inputs.tool-version }}
       systems: ${{ inputs.systems }}
       working-directory: ${{ inputs.working-directory }}
+      timeout: ${{ inputs.timeout }}
 
   # The only job that can write to the repo, and it runs none of your project's code.
   draft:
@@ -64,6 +69,7 @@ jobs:
     needs: build
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -73,6 +79,7 @@ jobs:
           path: kit
 
       - name: Stop if this version is already published
+        id: existing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,6 +91,22 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is already published. Release a new version instead of changing it."
             exit 1
           fi
+          echo "draft=$state" >> "$GITHUB_OUTPUT"
+
+      # Only files that the kit listed in the draft's own SHA256SUMS.txt. Anything added by hand stays.
+      - name: Remove files left from an earlier try at this draft
+        if: steps.existing.outputs.draft == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          attached=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          if ! grep -qxF SHA256SUMS.txt <<< "$attached"; then exit 0; fi
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --output earlier.txt
+          while read -r _ file; do
+            if [ -e "kit/files/$file" ] || ! grep -qxF -- "$file" <<< "$attached"; then continue; fi
+            gh release delete-asset "$GITHUB_REF_NAME" "$file" --repo "$GITHUB_REPOSITORY" --yes
+            echo "Removed $file, which this version no longer has"
+          done < earlier.txt
 
       - name: Make the draft
         id: draft
