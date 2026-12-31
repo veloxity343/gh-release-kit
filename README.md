@@ -64,6 +64,9 @@ If you set `files` to single files, give each system's file its own name. Your `
 
 Linux programs are built on GitHub's newest Ubuntu, so they may not start on much older systems.
 
+GitHub sometimes runs out of Macs, and drops jobs that wait too long. If a run stops with "The job was not
+acquired by Runner", open it in **Actions** and choose **Re-run failed jobs**. The jobs that passed are kept.
+
 ## Version check
 
 If the project has a version number of its own, it must match the tag, or the run stops before building.
@@ -117,6 +120,13 @@ If a file name with `VERSION` in your table isn't in the release, the run stops 
 It only looks in one folder: the top of the repo, or `working-directory`. If it finds two types, or
 none, it stops and says what to set. If a project has no tests, it warns and carries on.
 
+A .NET app only runs on computers that have .NET installed. To include .NET in the download, which makes it
+much bigger, add this to a `<PropertyGroup>` in the app's `.csproj`:
+
+```xml
+<PublishSelfContained>true</PublishSelfContained>
+```
+
 ## Settings
 
 All optional, under `with:` in the project's `release.yml`.
@@ -134,9 +144,12 @@ All optional, under `with:` in the project's `release.yml`.
 
 ## Not yet tested
 
-- A real .NET build
-- Windows and macOS
-- The draft step, which only runs on GitHub
+- The draft step, which needs a real tag in a real project
+- `windows-arm`
+- `make` projects on Windows, where GitHub's machines don't have `make`
+
+Everything else is built on GitHub by the Test workflow whenever `main` changes. It checks that the sample
+projects build and get packed, but doesn't start the finished programs.
 
 ## What it doesn't do
 
