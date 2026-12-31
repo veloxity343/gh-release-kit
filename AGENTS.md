@@ -24,6 +24,7 @@ here can break all of their checks and releases. Keep it small, predictable and 
 - `.github/workflows/retry.yml`: runs jobs again if GitHub had no machine for them.
 - `.github/workflows/self-retry.yml`: does that for the kit's own samples.
 - `.github/workflows/scan.yml`: finds the project's languages and scans each with CodeQL.
+- `.github/workflows/self-release.yml`: releases the kit itself, and moves `v1` when a version is published.
 - `.github/workflows/self-scan.yml`: scans the kit with `scan.yml`, which also tests it.
 - `.github/workflows/test.yml`: lints the workflows and runs `tests/test_steps.py`, on every change.
 - `.github/workflows/samples.yml`: builds the samples with the kit, only when `check.yml`, `release.yml`,
@@ -36,6 +37,7 @@ here can break all of their checks and releases. Keep it small, predictable and 
   push, or assume that the current branch is the main one. It leaves out a release or scan workflow if the
   project already has its own.
 - `examples/*.yml`: the short files a project copies. They call the kit at `@v1`.
+- `CHANGELOG.md`: what changed in each version of the kit.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
 - `README.md`: the guide for people using the kit.
 
@@ -78,7 +80,7 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 - `scan` can write findings to the Security tab, and nothing else. Findings never fail the run, but a scan that
   misses the project's code must say so.
 - Every job needs `timeout-minutes`, so a stuck one can't use hours of someone's Actions minutes.
-- Only `draft` and `prepare` have `contents: write`. `draft` must never check out the project. `prepare` edits its
+- In the workflows that projects call, only `draft` and `prepare` have `contents: write`. `draft` must never check out the project. `prepare` edits its
   files, but must never run its code.
 - Assume every project has contributors. Never push past branch protection, or tell people to let GitHub Actions
   bypass it. `prepare` uses a pull request when the main branch refuses its push, and never forces a branch.
@@ -151,9 +153,10 @@ rest works. Keep "Not yet tested" in `README.md` up to date.
 
 - Write short commit messages that describe the change. Don't add co-author or "generated with" lines
   to commits, pull requests or files.
-- Projects get a change only when the `v1` tag moves. Move it only when a maintainer asks, after
-  the checks above.
-- If a change would break existing projects, use a new `v2` tag and leave `v1` where it is.
+- Write what's new for projects under `## [Unreleased]` in `CHANGELOG.md`, in the same change.
+- Projects get a change only when the `v1` tag moves. Publishing a version moves it, so only a maintainer publishes,
+  after the checks above. Never move it by hand.
+- If a change would break existing projects, release `v2.0.0`. That leaves `v1` where it is.
 
 ## Out of Scope
 

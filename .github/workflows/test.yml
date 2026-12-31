@@ -7,10 +7,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch: # to test a branch before opening a pull request
+  workflow_call: # self-release.yml tests each version before making its draft
 
-# A newer push to the same branch or pull request cancels the older run.
+# A newer push to a pull request cancels its older run. On the main branch every run finishes, so it's clear which
+# change broke something.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:

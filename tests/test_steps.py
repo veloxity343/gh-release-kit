@@ -35,7 +35,8 @@ case "$1 $2" in
   "release download") echo "$EARLIER" > "${@: -1}" ;;
   "release delete-asset") echo "$4" >> deleted.txt ;;
   "auth setup-git") ;;
-  "workflow run"|"run rerun") echo "$*" >> "$CALLS" ;;
+  "run list") echo "${LATEST_RUN:-success}" ;;
+  "workflow run"|"run rerun"|"release create"|"release edit") echo "$*" >> "$CALLS" ;;
   *) echo "unexpected: gh $*" >&2; exit 1 ;;
 esac
 '''
@@ -165,9 +166,10 @@ def draft(state, attached=(), earlier=(), now=()):
     return deleted.read_text().split() if deleted.exists() else []
 
 
-def script(workflow):
+def script(workflow, job=None):
     jobs = yaml.load((ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8"), yaml.BaseLoader)["jobs"]
-    return next(step["run"] for job in jobs.values() for step in job["steps"] if "run" in step)
+    jobs = [jobs[job]] if job else jobs.values()
+    return next(step["run"] for each in jobs for step in each["steps"] if "run" in step)
 
 
 class Project:
@@ -545,6 +547,73 @@ class Tests(unittest.TestCase):
             self.assertIn(needed, job["if"])
         self.assertEqual(job["permissions"], {"contents": "write", "actions": "write"})
 
+    # The kit's own releases
+
+    def test_own_release_needs_main_to_have_passed(self):
+        folder = pathlib.Path(tempfile.mkdtemp())
+        bash(script("self-release", "ready"), folder, with_fake_gh())
+        for result in ("failure", "still running", "missing"):
+            with self.assertRaises(Stopped) as caught:
+                bash(script("self-release", "ready"), folder, {**with_fake_gh(), "LATEST_RUN": result})
+            self.assertIn(f"The latest test run on main is: {result}", str(caught.exception))
+
+    def test_own_release_only_changes_the_changelog(self):
+        job = yaml.safe_load((ROOT / ".github/workflows/self-release.yml").read_text(encoding="utf-8"))["jobs"]["prepare"]
+        files = {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8") for path in
+                 [ROOT / "CHANGELOG.md", *(ROOT / "tests/samples").rglob("*"), *(ROOT / ".github").rglob("*.yml")] if path.is_file()}
+        project = Project(files)
+        project.prepare("1.0.0", folder=job["with"]["working-directory"])
+        self.assertEqual(project.git("diff", "--name-only", "HEAD~1").split(), ["CHANGELOG.md"])
+
+    def test_own_draft(self):
+        def draft_calls(tag, state):
+            folder = pathlib.Path(tempfile.mkdtemp())
+            (folder / "CHANGELOG.md").write_text("## [Unreleased]\n\n- next\n\n## [1.0.0] - 2026-12-31\n\n- this\n\n## [0.9.0]\n\n- old\n")
+            bash(script("self-release", "draft"), folder, {
+                **with_fake_gh(), "GITHUB_REF_NAME": tag, "RUNNER_TEMP": str(folder), "DRAFT": state,
+                "CALLS": str(folder / "calls"), "GITHUB_STEP_SUMMARY": str(folder / "summary")})
+            return (folder / "calls").read_text(), (folder / "notes.md").read_text().strip()
+
+        calls, notes = draft_calls("v1.0.0", "none")
+        self.assertIn("release create v1.0.0 --repo someone/my-app --draft --verify-tag", calls)
+        self.assertNotIn("--prerelease", calls)
+        self.assertEqual(notes, "- this")
+        calls, notes = draft_calls("v1.1.0-beta.1", "none")
+        self.assertIn("--prerelease", calls)
+        self.assertEqual(notes, "- next")
+        self.assertIn("release edit v1.0.0", draft_calls("v1.0.0", "true")[0])
+        for tag, state, message in (("v1.0.0", "false", "already published"), ("v3.0.0", "none", "nothing under '## [3.0.0]'")):
+            with self.assertRaises(Stopped) as caught:
+                draft_calls(tag, state)
+            self.assertIn(message, str(caught.exception))
+
+    def test_publishing_moves_the_major_tag_forwards_only(self):
+        project = Project({"a": "1"}, tags=["v1", "v1.0.0"])
+        project.commit("b", {"a": "2"})
+        project.git("tag", "v1.1.0")
+        project.commit("c", {"a": "3"})
+        project.git("tag", "v2.0.0")
+        project.git("push", "-q", "origin", "main", "--tags")
+        project.git("checkout", "-q", "-b", "side", "v1.1.0")
+        project.commit("d", {"a": "4"})
+        project.git("tag", "v1.2.0")
+
+        def publish(tag):
+            project.git("checkout", "-q", tag)
+            bash(script("self-release", "move"), project.repo, {**with_fake_gh(), "TAG": tag, "GITHUB_STEP_SUMMARY": str(project.top / "s")})
+            project.git("fetch", "-q", "--tags", "--force")
+
+        publish("v1.1.0")
+        self.assertEqual(project.at("v1", "a"), "2")
+        publish("v2.0.0")
+        self.assertEqual((project.at("v1", "a"), project.at("v2", "a")), ("2", "3"))
+        before = project.refs()
+        for tag, message in (("v1.0.0", "already on a newer version"), ("v1.2.0", "isn't on main")):
+            with self.assertRaises(Stopped) as caught:
+                publish(tag)
+            self.assertIn(message, str(caught.exception))
+        self.assertEqual(project.refs(), before)
+
     # Retrying
 
     def test_retry_only_when_github_had_no_machine(self):
@@ -726,12 +795,16 @@ class Tests(unittest.TestCase):
     def test_newer_pushes_cancel_older_checks(self):
         for file in ("examples/check.yml", "examples/scan.yml", ".github/workflows/test.yml",
                      ".github/workflows/samples.yml", ".github/workflows/self-scan.yml"):
-            self.assertIn("cancel-in-progress: true", (ROOT / file).read_text(encoding="utf-8"), file)
+            settings = yaml.load((ROOT / file).read_text(encoding="utf-8"), yaml.BaseLoader)["concurrency"]
+            # Runs on main each get a group of their own, so none of them are cancelled.
+            self.assertEqual(settings, {"group": "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}",
+                                        "cancel-in-progress": "true"}, file)
         # A release must never be cancelled halfway.
         self.assertNotIn("concurrency", (ROOT / "examples/release.yml").read_text(encoding="utf-8"))
 
     def test_inputs_reach_scripts_only_through_env(self):
         others = {name: script(name) for name in ("scan", "prepare", "retry")}
+        others |= {name: script("self-release", name) for name in ("ready", "draft", "move")}
         for name, text in {**STEPS, **others}.items():
             self.assertNotIn("${{", text, name)
 

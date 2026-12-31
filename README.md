@@ -87,8 +87,8 @@ GitHub doesn't allow spaces and most symbols in the names of release files, so `
 - **Anyone with write access can prepare a release, and publish one.** GitHub has no separate permission for
   publishing, so give write access only to people you'd trust with that.
 - **Pull requests from forks can't release anything.** Their checks run with read-only access.
-- **Whoever can move this repo's `v1` tag can change every project that uses it.** Protect that tag and this repo's
-  main branch too.
+- **Whoever can publish this repo's releases or move its `v1` tag can change every project that uses it.** Give
+  write access here only to people you'd trust with all of them, and protect this repo's main branch too.
 
 ## Choose the systems
 
@@ -133,7 +133,8 @@ that fail, or require pull requests, turn on branch protection in the project's 
 `examples/check.yml` skips changes that only touch Markdown files. If you make the check required before
 merging, remove its `paths-ignore` lines, or those pull requests will wait forever.
 
-A newer push to the same branch or pull request cancels the older check, and the same goes for scans.
+A newer push to a pull request cancels its older check, and the same goes for scans. On the main branch every check
+finishes, so it's clear which change broke something.
 
 To save time, check on Linux only and leave the other systems for releases, unless the code behaves
 differently on each.
@@ -235,7 +236,7 @@ releases. The scan only has `languages` and `private`.
 ## Not yet tested
 
 - Using the kit from another repo. So far it has only run inside this one
-- On GitHub itself: preparing a version, retrying dropped jobs, stopping when the version is already published, removing files from an earlier draft, skipping
+- On GitHub itself: preparing a version, releasing the kit itself, retrying dropped jobs, stopping when the version is already published, removing files from an earlier draft, skipping
   private repos, and using a project's own version file. The scripts for these are tested without GitHub
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
@@ -249,17 +250,21 @@ draft step has its own test, `tests/test_draft.py`, which is run by hand.
 - Sign apps
 - Put websites online, or publish to npm, PyPI or an app store
 
-## Changing gh-release-kit
+## Versions of gh-release-kit
 
-Projects use `@v1`, so they only get a change when that tag moves:
+Each version has a release that says what changed. Projects use `@v1`, which moves to the newest `1.x` version when
+it's published. To stay on one version, put its full number in the project's workflow files instead, such as
+`check.yml@v1.0.0`.
 
-```
-git tag -f v1
-git push -f origin v1
-```
+To release a version of the kit:
 
-Try the change in one project first by pointing it at a branch: `...release.yml@my-branch`. If a change
-would break existing projects, tag it `v2` instead.
+1. As you work, write what's new under `## [Unreleased]` in `CHANGELOG.md`.
+2. Open **Actions**, choose **Self-release**, then **Run workflow**, and type the version. It stops if the latest
+   tests, sample builds or scan on `main` didn't pass.
+3. Check the draft and publish it. **This gives it to every project that uses `@v1`.**
+
+To try a change in one project first, point it at a branch: `...release.yml@my-branch`. A change that would break
+existing projects needs a new major version. Publishing `v2.0.0` makes `v2` and leaves `v1` where it is.
 
 ## Licence
 
