@@ -4,10 +4,26 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
-  workflow_dispatch: # the "Run workflow" button: a practice run that makes no release
+  workflow_dispatch: # the "Run workflow" button
+    inputs:
+      version:
+        description: "Version to release: patch, minor, major, or a number like 1.2.0. Leave empty for a practice run."
+        type: string
 
 jobs:
+  # Sets the version, updates the changelog, commits and tags. Then it starts this workflow again on the tag.
+  prepare:
+    if: inputs.version != ''
+    permissions:
+      contents: write
+      actions: write
+    uses: veloxity343/gh-release-kit/.github/workflows/prepare.yml@v1
+    with:
+      version: ${{ inputs.version }}
+      # working-directory: frontend
+
   release:
+    if: inputs.version == ''
     permissions:
       contents: write
     uses: veloxity343/gh-release-kit/.github/workflows/release.yml@v1

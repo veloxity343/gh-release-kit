@@ -1,11 +1,12 @@
 # gh-release-kit
 
-Three reusable GitHub Actions workflows. One tests and builds a project on the systems it chooses, one does
-that and then makes a draft release, and one scans for security problems. Projects share them, so a mistake
+Reusable GitHub Actions workflows that test, build, scan and release projects. Projects share them, so a mistake
 here can break all of their checks and releases. Keep it small, predictable and easy to follow.
 
 ## Core Rules
 
+- Do everything that doesn't need a person. Ask for one only when it takes their decision, such as which version
+  to release, or their action, such as trying the draft.
 - Never publish a release. The kit stops at a draft, and a person checks it and presses Publish.
 - Never change a release that is already published. Stop with an error instead.
 - Stop instead of guessing. If the project type or the files to release aren't clear, fail and say
@@ -18,6 +19,10 @@ here can break all of their checks and releases. Keep it small, predictable and 
 
 - `.github/workflows/check.yml`: detects, tests, builds and packs. Projects call it to check every change.
 - `.github/workflows/release.yml`: calls `check.yml` with `for-release`, then makes the draft.
+- `.github/workflows/prepare.yml`: sets the chosen version, updates the changelog, commits, tags, and starts the
+  project's release workflow on the tag.
+- `.github/workflows/retry.yml`: runs jobs again if GitHub had no machine for them.
+- `.github/workflows/self-retry.yml`: does that for the kit's own samples.
 - `.github/workflows/scan.yml`: finds the project's languages and scans each with CodeQL.
 - `.github/workflows/self-scan.yml`: scans the kit with `scan.yml`, which also tests it.
 - `.github/workflows/test.yml`: lints the workflows and runs `tests/test_steps.py`, on every change.
@@ -30,12 +35,15 @@ here can break all of their checks and releases. Keep it small, predictable and 
 - `setup.sh`: adds the files in `examples/` to a project. It must never overwrite, commit or
   push, or assume that the current branch is the main one. It leaves out a release or scan workflow if the
   project already has its own.
-- `examples/release.yml`, `examples/check.yml` and `examples/scan.yml`: the short files a project copies. They
-  call the kit at `@v1`.
+- `examples/*.yml`: the short files a project copies. They call the kit at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
 - `README.md`: the guide for people using the kit.
 
 ## How It Works
+
+When someone chooses a version, `prepare.yml` pushes a commit and a tag, then starts the release workflow again on
+that tag. GitHub doesn't start workflows for a tag that a workflow pushed, so it has to do this itself. It's a
+separate workflow because it needs more access than `release.yml`.
 
 For a release, four jobs run in order. The first three are in `check.yml`:
 
@@ -69,7 +77,9 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 - `scan` can write findings to the Security tab, and nothing else. Findings never fail the run, but a scan that
   misses the project's code must say so.
 - Every job needs `timeout-minutes`, so a stuck one can't use hours of someone's Actions minutes.
-- `draft` is the only job with `contents: write`. It must never check out or run project code.
+- Only `draft` and `prepare` have `contents: write`. `draft` must never check out the project. `prepare` edits its
+  files, but must never run its code.
+- `retry` can start jobs again, and nothing else. It must never retry a real failure.
 - Pin every action to a full commit ID, with its version in a comment. Read the release notes before
   updating one.
 - Pass inputs and tag names to scripts through `env`. Never put `${{ }}` inside a `run` block.
@@ -78,7 +88,8 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 ## Release Notes
 
 - Keep the layout: the title `<name> <tag>`, `## What's new:`, then `### <name> Downloads` and its table.
-- People write what's new. Don't add GitHub's generated list of changes.
+- People write what's new. Don't add GitHub's generated list of changes. If they wrote nothing, `prepare` uses the
+  commit messages and warns them.
 - Every file name with `VERSION` in a project's own table must be in the release, or the run stops.
 - Don't claim a system the workflow can't know. A `custom` build for one system says "Not specified".
 

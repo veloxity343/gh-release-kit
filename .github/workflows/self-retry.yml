@@ -1,0 +1,20 @@
+# Runs the kit's own sample builds again if GitHub had no machines for them, which tests retry.yml too.
+# Projects that use the kit don't need this file.
+name: Self-retry
+
+on:
+  workflow_run:
+    workflows: [Samples]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Retry
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+    uses: ./.github/workflows/retry.yml

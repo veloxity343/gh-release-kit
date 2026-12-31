@@ -53,7 +53,7 @@ main() {
   local workflows="" systems="" branch="" current top name path text named=true other system
   while [ $# -gt 0 ]; do
     case "$1" in
-      check|scan|release) workflows="$workflows $1" ;;
+      check|scan|release|retry) workflows="$workflows $1" ;;
       --systems)
         systems="${2:-}"
         if [ -z "${systems//[, ]/}" ]; then stop "Put the systems after --systems, such as --systems \"linux, windows\""; fi
@@ -68,11 +68,11 @@ main() {
         branch="${2:-}"
         if [ -z "$branch" ]; then stop "Put the main branch's name after --branch, such as --branch main"; fi
         shift ;;
-      *) stop "Unknown option '$1'. Use check, scan, release, --systems or --branch." ;;
+      *) stop "Unknown option '$1'. Use check, scan, release, retry, --systems or --branch." ;;
     esac
     shift
   done
-  if [ -z "$workflows" ]; then named=false workflows="check scan release"; fi
+  if [ -z "$workflows" ]; then named=false workflows="check scan release retry"; fi
   if [ -n "$systems" ] && [[ " $workflows " != *" release "* ]]; then stop "--systems is for release, which you didn't choose."; fi
 
   top="$(git rev-parse --show-toplevel 2> /dev/null)" || stop "Run this inside a project that uses git. For a new one, run 'git init' first."
@@ -114,7 +114,7 @@ main() {
   if [ "$current" != "$branch" ]; then
     echo "You're on $current, so the files are only here until you merge them into $branch."
   fi
-  echo "Look over the new files, then commit and push them. Results show in the Actions tab on GitHub."
+  echo "Look over the new files, then commit and push them. To release, open the Actions tab on GitHub, choose Release, then Run workflow."
 }
 
 main "$@"

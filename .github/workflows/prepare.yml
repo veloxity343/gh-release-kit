@@ -1,0 +1,205 @@
+# The shared "get a version ready" workflow. Your projects call this file; it doesn't run on its own.
+# You choose the version. It sets that number in the project, moves the changelog's Unreleased notes under it,
+# commits, tags, and starts the project's release workflow on the tag. That makes a draft, so nothing is public
+# until you publish it.
+name: Prepare kit
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "patch, minor, major, or an exact version such as 1.2.0 or 1.2.0-beta.1"
+        type: string
+        required: true
+      working-directory:
+        description: "Folder the project is in, if it isn't the top of the repo"
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # to push the commit and the tag
+      actions: write # to start the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # all the tags, and the commits since the last one
+          persist-credentials: false
+
+      # It edits the project's files but never runs its code, because this job can write to the repo.
+      - name: Set the version, tag it and start the release
+        env:
+          VERSION: ${{ inputs.version }}
+          FOLDER: ${{ inputs.working-directory }}
+          MAIN: ${{ github.event.repository.default_branch }}
+          WORKFLOW: ${{ github.workflow_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          gh auth setup-git --hostname github.com --force
+          python3 - << 'PYTHON'
+          import datetime, glob, json, os, re, subprocess, sys, tomllib
+
+          main, folder = os.environ["MAIN"], os.environ["FOLDER"]
+
+          def stop(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          def run(*command, cwd=None):
+              done = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
+              if done.returncode:
+                  stop(f"'{' '.join(command[:3])}' failed: {(done.stderr or done.stdout).strip()}".replace("\n", " "))
+              return done.stdout
+
+          # newline="" keeps Windows line endings as they are.
+          def read(path):
+              with open(path, encoding="utf-8", newline="") as f:
+                  return f.read()
+
+          def write(path, text):
+              with open(path, "w", encoding="utf-8", newline="") as f:
+                  f.write(text)
+
+          def published(tag):
+              done = subprocess.run(["gh", "release", "view", tag, "--json", "isDraft", "--jq", ".isDraft"],
+                                    capture_output=True, text=True)
+              if done.returncode and "release not found" not in done.stderr:
+                  stop(f"Couldn't look up {tag}: {done.stderr.strip()}")
+              return done.stdout.strip() == "false"
+
+          # Which version
+
+          if os.environ["GITHUB_REF_NAME"] != main or os.environ["GITHUB_REF_TYPE"] != "branch":
+              stop(f"Releases are made from {main}. Choose it under 'Use workflow from' and run this again.")
+          tags = run("git", "tag", "--list", "v*").split()
+          done = sorted(tuple(map(int, tag[1:].split("."))) for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag))
+          latest = done[-1] if done else None
+          latest_tag = "v" + ".".join(map(str, latest)) if latest else None
+          version = os.environ["VERSION"].strip()
+          if version.lower() in ("patch", "minor", "major"):
+              if latest and not published(latest_tag):
+                  stop(f"{latest_tag} isn't published yet. Publish it first, or type the exact version you want. Typing {latest_tag[1:]} makes it again.")
+              major, minor, patch = latest or (0, 0, 0)
+              version = {"patch": f"{major}.{minor}.{patch + 1}", "minor": f"{major}.{minor + 1}.0", "major": f"{major + 1}.0.0"}[version.lower()]
+          version = version.removeprefix("v")
+          if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?", version):
+              stop(f"'{version}' isn't a version. Use patch, minor, major, or a number such as 1.2.0 or 1.2.0-beta.1.")
+          tag, plain, test_version = f"v{version}", version.split("-")[0], "-" in version
+          if tag in tags:
+              if published(tag):
+                  stop(f"{tag} is already published. Choose a new version instead of changing it.")
+          elif latest and tuple(map(int, plain.split("."))) <= latest:
+              stop(f"{version} isn't newer than {latest_tag}.")
+
+          # The project's own version number
+
+          def set_toml(path, section):
+              text = read(path)
+              new, count = re.subn(rf'(?m)^(\[{re.escape(section)}\][^\n]*\n(?:(?!\[)[^\n]*\n)*?version\s*=\s*")[^"]+"', rf'\g<1>{version}"', text, count=1)
+              if not count:
+                  stop(f"Couldn't set the version in {path}. Set it to {version} yourself, push it, and run this again.")
+              write(path, new)
+
+          at = lambda name: os.path.join(folder, name)
+          if os.path.isfile(at("package.json")) and json.loads(read(at("package.json"))).get("version"):
+              # Changes the lockfile too, if it's npm's.
+              run("npm", "version", version, "--no-git-tag-version", "--allow-same-version", "--ignore-scripts", cwd=folder)
+          if os.path.isfile(at("Cargo.toml")):
+              data = tomllib.loads(read(at("Cargo.toml")))
+              own = data.get("package", {}).get("version")
+              shared = data.get("workspace", {}).get("package", {}).get("version")
+              names = set()
+              if isinstance(own, str):
+                  set_toml(at("Cargo.toml"), "package")
+                  names.add(data["package"]["name"])
+              elif shared:
+                  set_toml(at("Cargo.toml"), "workspace.package")
+                  for path in glob.glob(at("**/Cargo.toml"), recursive=True):
+                      package = tomllib.loads(read(path)).get("package", {})
+                      if isinstance(package.get("version"), dict):
+                          names.add(package["name"])
+              if names and os.path.isfile(at("Cargo.lock")):
+                  # Packages in the project itself have no source line.
+                  each = "|".join(map(re.escape, sorted(names)))
+                  write(at("Cargo.lock"), re.sub(rf'(\[\[package\]\]\r?\nname = "(?:{each})"\r?\nversion = ")[^"]+("\r?\n)(?!source)', rf"\g<1>{version}\g<2>", read(at("Cargo.lock"))))
+          if os.path.isfile(at("pyproject.toml")) and tomllib.loads(read(at("pyproject.toml"))).get("project", {}).get("version"):
+              set_toml(at("pyproject.toml"), "project")
+          projects = glob.glob(at("**/*.csproj"), recursive=True) + glob.glob(at("Directory.Build.props"))
+          VERSION = r"(<Version(Prefix)?>\s*)([^<$\s]+)(\s*</Version)"
+          found = {match[2] for path in projects for match in re.findall(VERSION, read(path))}
+          if len(found) == 1:
+              for path in projects:
+                  text = read(path)
+                  new = re.sub(VERSION, lambda m: m[1] + (plain if m[2] else version) + m[4], text)
+                  if new != text:
+                      write(path, new)
+          elif found:
+              print(f"::warning::The .NET projects have different versions ({', '.join(sorted(found))}), so they weren't changed.")
+
+          # The changelog
+
+          UNRELEASED = "## [Unreleased]"
+          log = read("CHANGELOG.md").replace("\r\n", "\n") if os.path.isfile("CHANGELOG.md") else f"# Changelog\n\n{UNRELEASED}\n"
+          windows = os.path.isfile("CHANGELOG.md") and "\r\n" in read("CHANGELOG.md")
+
+          def section(heading):
+              match = re.search(rf"(?ms)^{re.escape(heading)}[^\n]*\n?(.*?)(?=^## \[|\Z)", log)
+              return match and (match.start(), match.end(), match[1].strip())
+
+          if not section(UNRELEASED):
+              first = re.search(r"(?m)^## \[", log)
+              place = first.start() if first else len(log)
+              log = f"{log[:place].rstrip()}\n\n{UNRELEASED}\n\n{log[place:]}"
+          written = section(f"## [{version}]")
+          if test_version or not written or not written[2]:
+              start, end, notes = section(UNRELEASED)
+              if not notes:
+                  # Better than stopping, and you can still change it in the draft.
+                  since = [f"{latest_tag}..HEAD"] if latest else []
+                  subjects = run("git", "log", "--no-merges", "--format=%s", *since).splitlines() if latest else ["First version"]
+                  subjects = [s for s in dict.fromkeys(subjects) if not re.fullmatch(r"Release v\S+", s)]
+                  if not subjects:
+                      stop(f"Nothing has changed since {latest_tag}, so there's nothing to release.")
+                  notes = "\n".join(f"- {s}" for s in subjects)
+                  print("::warning::The changelog had nothing under Unreleased, so the notes are the commit messages. Improve them in the draft before you publish.")
+              if test_version:
+                  log = f"{log[:start]}{UNRELEASED}\n\n{notes}\n\n{log[end:]}"
+              else:
+                  today = datetime.datetime.now(datetime.timezone.utc).date()
+                  rest = log[end:]
+                  if written:
+                      empty = section(f"## [{version}]")
+                      rest = log[end:empty[0]] + log[empty[1]:]
+                  log = f"{log[:start]}{UNRELEASED}\n\n## [{version}] - {today}\n\n{notes}\n\n{rest}"
+              log = log.rstrip() + "\n"
+              write("CHANGELOG.md", log.replace("\n", "\r\n") if windows else log)
+
+          # Commit, tag, push and start the release
+
+          run("git", "add", "--update")
+          run("git", "add", "CHANGELOG.md")
+          if run("git", "status", "--porcelain", "--untracked-files=no").strip():
+              run("git", "commit", "--quiet", "-m", f"Release {tag}")
+          run("git", "tag", "--force", tag)
+          # Both or neither. The + only matters for a version that was tried before and never published.
+          push = subprocess.run(["git", "push", "--atomic", "origin", f"HEAD:refs/heads/{main}", f"+refs/tags/{tag}"],
+                                capture_output=True, text=True)
+          if push.returncode:
+              print(push.stderr)
+              stop(f"GitHub refused the push, so nothing was changed. If {main} just changed, run this again. If it's protected, let GitHub Actions bypass the rule, or prepare the version by hand.")
+          workflow = os.path.basename(os.environ["WORKFLOW"].split("@")[0])
+          # A tag pushed by a workflow doesn't start other workflows, so this does.
+          run("gh", "workflow", "run", workflow, "--ref", tag)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"**{tag}** is ready and its release run has started. The draft will be in Releases when it finishes.\n")
+          print(f"Started the release of {tag}")
+          PYTHON

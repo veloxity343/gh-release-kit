@@ -1,0 +1,15 @@
+# Copy to .github/workflows/retry.yml in your project.
+name: Retry
+
+on:
+  workflow_run:
+    workflows: [Release, Check]
+    types: [completed]
+
+jobs:
+  retry:
+    permissions:
+      contents: read
+      actions: write
+      checks: read
+    uses: veloxity343/gh-release-kit/.github/workflows/retry.yml@v1

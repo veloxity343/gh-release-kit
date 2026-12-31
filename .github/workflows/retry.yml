@@ -1,0 +1,39 @@
+# The shared retry. GitHub sometimes runs out of machines, usually Macs, and drops jobs that wait too long. This
+# runs them again. It leaves real failures alone. Your projects call this file when another workflow finishes.
+name: Retry kit
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Run dropped jobs again
+    # Three tries in all, so a long shortage can't keep it going forever.
+    if: contains(fromJSON('["failure", "cancelled"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # to run jobs again
+      checks: read # to see why they stopped
+    steps:
+      - name: Run them again if GitHub had no machine for them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id')
+          dropped=0
+          for job in $jobs; do
+            why=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message')
+            if [[ "$why" != *"not acquired by Runner"* ]]; then
+              echo "At least one job failed or was cancelled for another reason, so nothing was run again."
+              exit
+            fi
+            dropped=$((dropped + 1))
+          done
+          if [ "$dropped" -eq 0 ]; then echo "No jobs were dropped."; exit; fi
+          gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+          echo "GitHub had no machine for $dropped jobs, so they're running again." | tee -a "$GITHUB_STEP_SUMMARY"

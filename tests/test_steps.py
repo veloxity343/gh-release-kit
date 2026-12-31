@@ -23,12 +23,19 @@ PAGE = {"index.html": "hello"}
 # Stands in for GitHub's command-line tool, so no test touches GitHub.
 FAKE_GH = r'''#!/usr/bin/env bash
 case "$1 $2" in
-  api*) echo "$VISIBILITY" ;;
+  api*)
+    case "$*" in
+      *annotations*) job="${2%/annotations}"; name="WHY_${job##*/}"; echo "${!name}" ;;
+      */jobs*) echo "$FAILED_JOBS" ;;
+      *) echo "$VISIBILITY" ;;
+    esac ;;
   "release view")
     if [ "$DRAFT" = none ]; then echo "release not found" >&2; exit 1; fi
     if [[ "$*" == *isDraft* ]]; then echo "$DRAFT"; else echo "$ATTACHED"; fi ;;
   "release download") echo "$EARLIER" > "${@: -1}" ;;
   "release delete-asset") echo "$4" >> deleted.txt ;;
+  "auth setup-git") ;;
+  "workflow run"|"run rerun") echo "$*" >> "$CALLS" ;;
   *) echo "unexpected: gh $*" >&2; exit 1 ;;
 esac
 '''
@@ -156,6 +163,48 @@ def draft(state, attached=(), earlier=(), now=()):
         bash(STEPS["Remove files left from an earlier try at this draft"], top, env)
     deleted = top / "deleted.txt"
     return deleted.read_text().split() if deleted.exists() else []
+
+
+def script(workflow):
+    jobs = yaml.load((ROOT / f".github/workflows/{workflow}.yml").read_text(encoding="utf-8"), yaml.BaseLoader)["jobs"]
+    return next(step["run"] for job in jobs.values() for step in job["steps"] if "run" in step)
+
+
+class Project:
+    """A project on a pretend GitHub, for prepare.yml."""
+
+    def __init__(self, files, tags=()):
+        self.top = pathlib.Path(tempfile.mkdtemp())
+        self.repo, self.github = self.top / "repo", self.top / "github"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.github], check=True)
+        subprocess.run(["git", "clone", "-q", self.github, self.repo], check=True, capture_output=True)
+        self.git("checkout", "-q", "-B", "main")
+        self.commit("Start", files)
+        for tag in tags:
+            self.git("tag", tag)
+        self.git("push", "-q", "origin", "main", "--tags")
+
+    def git(self, *command, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *command], cwd=cwd or self.repo,
+                              check=True, capture_output=True, text=True).stdout
+
+    def commit(self, message, files):
+        for file, text in files.items():
+            (self.repo / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / file).write_text(text, encoding="utf-8", newline="")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+
+    def prepare(self, version, state="false", branch="main", folder="."):
+        env = {**with_fake_gh(), "VERSION": version, "FOLDER": folder, "MAIN": "main", "GITHUB_REF_NAME": branch,
+               "GITHUB_REF_TYPE": "branch", "WORKFLOW": "someone/my-app/.github/workflows/ship.yml@refs/heads/main",
+               "GITHUB_ACTOR": "someone", "GITHUB_ACTOR_ID": "1", "DRAFT": state, "CALLS": str(self.top / "calls"),
+               "GITHUB_STEP_SUMMARY": str(self.top / "summary")}
+        return bash(script("prepare"), self.repo, env)
+
+    def at(self, tag, file):
+        """What GitHub has in this file at this tag."""
+        return self.git("show", f"{tag}:{file}", cwd=self.github)
 
 
 def setup(*options, files=None, branch="main", also=(), remote=None):
@@ -352,6 +401,109 @@ class Tests(unittest.TestCase):
                                earlier=["old.zip", "same.zip", "gone.zip"], now=["same.zip", "new.zip", sums]), ["old.zip"])
         self.assertEqual(draft("true", attached=["by-hand.pdf"], now=["new.zip", sums]), [])
 
+    # Preparing a version
+
+    def test_prepare_does_everything_up_to_the_release(self):
+        project = Project({"package.json": '{\n  "name": "a",\n  "version": "1.0.0"\n}\n',
+                           "package-lock.json": '{"name": "a", "version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"name": "a", "version": "1.0.0"}}}',
+                           "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n\n- New thing\n\n## [1.0.0] - 2026-01-01\n\n- Old thing\n"},
+                          tags=["v1.0.0", "v0.9.0"])
+        project.prepare("minor")
+        self.assertEqual(json.loads(project.at("v1.1.0", "package.json"))["version"], "1.1.0")
+        lock = json.loads(project.at("v1.1.0", "package-lock.json"))
+        self.assertEqual((lock["version"], lock["packages"][""]["version"]), ("1.1.0", "1.1.0"))
+        self.assertRegex(project.at("v1.1.0", "CHANGELOG.md"),
+                         r"^# Changelog\n\n## \[Unreleased\]\n\n## \[1\.1\.0\] - \d{4}-\d\d-\d\d\n\n- New thing\n\n## \[1\.0\.0\] - 2026-01-01\n\n- Old thing\n$")
+        self.assertEqual(project.git("rev-parse", "main", cwd=project.github), project.git("rev-parse", "v1.1.0", cwd=project.github))
+        self.assertEqual(project.git("log", "-1", "--format=%s %an", "main", cwd=project.github).strip(), "Release v1.1.0 someone")
+        self.assertEqual((project.top / "calls").read_text().strip(), "workflow run ship.yml --ref v1.1.0")
+        # What it wrote passes the release's own checks.
+        files = {file: project.at("v1.1.0", file) for file in ("package.json", "CHANGELOG.md")}
+        self.assertIn("- New thing", release(files, tag="v1.1.0", build="true", files="package.json")[1])
+
+    def test_prepare_chooses_the_next_number(self):
+        for step, tags, tag in (("patch", ["v1.2.3", "v1.10.0"], "v1.10.1"), ("Major", ["v1.2.3"], "v2.0.0"),
+                                ("minor", [], "v0.1.0"), ("v3.0.0", ["v1.2.3"], "v3.0.0")):
+            project = Project({"CHANGELOG.md": "## [Unreleased]\n\n- a\n"}, tags)
+            project.prepare(step)
+            self.assertIn(tag, project.git("tag", cwd=project.github).split())
+
+    def test_prepare_sets_the_version_in_every_language(self):
+        lock = '[[package]]\nname = "a"\nversion = "0.1.0"\n\n[[package]]\nname = "b"\nversion = "0.1.0"\nsource = "registry"\n'
+        project = Project({
+            "Cargo.toml": '[dependencies.b]\nversion = "0.1.0"\n\n[package]\nname = "a"\nedition = "2024"\nversion = "0.1.0"\n', "Cargo.lock": lock,
+            "pyproject.toml": '[project]\r\nname = "a"\r\nversion = "0.1.0"\r\n\r\n[tool.x]\r\nversion = "9"\r\n',
+            "src/a.csproj": "<Project><PropertyGroup><VersionPrefix>0.1.0</VersionPrefix></PropertyGroup></Project>"})
+        project.prepare("0.2.0-beta.1")
+        tag = "v0.2.0-beta.1"
+        self.assertEqual(project.at(tag, "Cargo.toml").count('version = "0.1.0"'), 1)
+        self.assertTrue(project.at(tag, "Cargo.toml").endswith('version = "0.2.0-beta.1"\n'))
+        self.assertEqual(project.at(tag, "Cargo.lock"), lock.replace("0.1.0", "0.2.0-beta.1", 1))
+        self.assertIn('version = "0.2.0-beta.1"', project.at(tag, "pyproject.toml"))
+        self.assertIn('version = "9"', project.at(tag, "pyproject.toml"))
+        self.assertIn("<VersionPrefix>0.2.0<", project.at(tag, "src/a.csproj"))
+        self.assertIn("## [Unreleased]\n\n- First version", project.at(tag, "CHANGELOG.md"))
+
+    def test_prepare_in_a_rust_workspace(self):
+        project = Project({"Cargo.toml": '[workspace]\nmembers = ["a"]\n\n[workspace.package]\nversion = "0.1.0"\n',
+                           "a/Cargo.toml": '[package]\nname = "a"\nversion.workspace = true\n',
+                           "Cargo.lock": '[[package]]\nname = "a"\nversion = "0.1.0"\n'})
+        project.prepare("major")
+        for file in ("Cargo.toml", "Cargo.lock"):
+            self.assertIn('version = "1.0.0"', project.at("v1.0.0", file))
+
+    def test_prepare_uses_commit_messages_if_the_changelog_is_empty(self):
+        project = Project({"CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n"}, tags=["v1.0.0"])
+        self.assertRaises(Stopped, project.prepare, "patch")
+        project.commit("Fix the crash", {"a": "1"})
+        project.git("push", "-q", "origin", "main")
+        self.assertIn("::warning::", project.prepare("patch"))
+        self.assertIn("\n\n- Fix the crash\n", project.at("v1.0.1", "CHANGELOG.md"))
+        self.assertNotIn("Start", project.at("v1.0.1", "CHANGELOG.md"))
+
+    def test_prepare_can_make_an_unpublished_version_again(self):
+        project = Project({"CHANGELOG.md": "## [Unreleased]\n\n- a\n"})
+        project.prepare("1.0.0")
+        project.commit("Fix the build", {"a": "1"})
+        project.git("push", "-q", "origin", "main")
+        with self.assertRaises(Stopped) as caught:
+            project.prepare("patch", state="true")
+        self.assertIn("v1.0.0 isn't published yet", str(caught.exception))
+        project.prepare("1.0.0", state="none")
+        self.assertEqual(project.at("v1.0.0", "a"), "1")
+        self.assertEqual(project.at("v1.0.0", "CHANGELOG.md").count("## [1.0.0]"), 1)
+
+    def test_prepare_stops_before_changing_anything(self):
+        for version, options, message in (("1.0.0", {}, "already published"), ("0.9.0", {}, "isn't newer than v1.0.0"),
+                                          ("banana", {}, "isn't a version"), ("patch", {"branch": "feature"}, "made from main")):
+            project = Project({"CHANGELOG.md": "## [Unreleased]\n\n- a\n"}, tags=["v1.0.0"])
+            before = project.git("for-each-ref", cwd=project.github)
+            with self.assertRaises(Stopped) as caught:
+                project.prepare(version, **options)
+            self.assertIn(message, str(caught.exception))
+            self.assertEqual(project.git("for-each-ref", cwd=project.github), before)
+        # A push that GitHub refuses changes neither the branch nor the tag.
+        hook = project.github / "hooks/update"
+        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/main ]\n')
+        hook.chmod(0o755)
+        with self.assertRaises(Stopped) as caught:
+            project.prepare("patch")
+        self.assertIn("GitHub refused the push", str(caught.exception))
+        self.assertEqual(project.git("for-each-ref", cwd=project.github), before)
+
+    # Retrying
+
+    def test_retry_only_when_github_had_no_machine(self):
+        dropped = "The job was not acquired by Runner of type hosted even after multiple attempts"
+        for reasons, retried in (([dropped, dropped], True), ([dropped, "Process completed with exit code 1."], False), ([], False)):
+            folder = pathlib.Path(tempfile.mkdtemp())
+            bash(script("retry"), folder, {
+                **with_fake_gh(), "RUN": "7", "CALLS": str(folder / "calls"), "GITHUB_STEP_SUMMARY": str(folder / "summary"),
+                "FAILED_JOBS": "\n".join(str(n) for n in range(len(reasons))), **{f"WHY_{n}": why for n, why in enumerate(reasons)}})
+            self.assertEqual((folder / "calls").exists(), retried)
+            if retried:
+                self.assertEqual((folder / "calls").read_text().strip(), "run rerun 7 --failed --repo someone/my-app")
+
     # Tool versions
 
     def test_tool_version_comes_from_the_setting_then_the_project(self):
@@ -428,8 +580,8 @@ class Tests(unittest.TestCase):
     def test_setup_adds_everything(self):
         repo, _ = setup()
         added = sorted(str(path.relative_to(repo)) for path in repo.rglob("*") if path.is_file() and ".git/" not in str(path))
-        self.assertEqual(added, [f".github/workflows/{name}.yml" for name in ("check", "release", "scan")] + ["CHANGELOG.md"])
-        for name in ("check", "release", "scan"):
+        self.assertEqual(added, [f".github/workflows/{name}.yml" for name in ("check", "release", "retry", "scan")] + ["CHANGELOG.md"])
+        for name in ("check", "release", "retry", "scan"):
             made = yaml.safe_load((repo / f".github/workflows/{name}.yml").read_text(encoding="utf-8"))
             self.assertEqual(made, yaml.safe_load((ROOT / f"examples/{name}.yml").read_text(encoding="utf-8")))
         changelog = (repo / "CHANGELOG.md").read_text(encoding="utf-8")
@@ -454,7 +606,7 @@ class Tests(unittest.TestCase):
                 ".github/workflows/docs.yml": "tags: latest\n"}
         repo, printed = setup(files=mine)
         self.assertEqual({path.name for path in (repo / ".github/workflows").iterdir()},
-                         {"check.yml", "codeql.yml", "docs.yml", "ship.yaml"})
+                         {"check.yml", "codeql.yml", "docs.yml", "retry.yml", "ship.yaml"})
         self.assertFalse((repo / "CHANGELOG.md").exists())
         self.assertIn("Left out scan, because .github/workflows/codeql.yml", printed)
         self.assertIn("Left out release, because .github/workflows/ship.yaml", printed)
@@ -524,8 +676,9 @@ class Tests(unittest.TestCase):
         self.assertNotIn("concurrency", (ROOT / "examples/release.yml").read_text(encoding="utf-8"))
 
     def test_inputs_reach_scripts_only_through_env(self):
-        for name, script in {**STEPS, "Choose the languages": FIND_LANGUAGES}.items():
-            self.assertNotIn("${{", script, name)
+        others = {name: script(name) for name in ("scan", "prepare", "retry")}
+        for name, text in {**STEPS, **others}.items():
+            self.assertNotIn("${{", text, name)
 
     def test_only_the_draft_job_can_write(self):
         self.assertEqual({name for name, job in JOBS.items() if job.get("permissions")}, {"draft"})

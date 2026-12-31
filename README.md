@@ -1,12 +1,14 @@
 # gh-release-kit
 
-Three workflows that any project can use, together or on their own:
+Four workflows that any project can use, together or on their own. They do everything they can without you, and
+leave you the decisions: what to release, when, and whether the draft is good enough to publish.
 
-- **Release:** push a version tag and it tests, builds and packs the project on the systems you choose, then
-  makes a draft release. You check the draft and press Publish.
+- **Release:** choose a version, and it updates the version number and changelog, tags it, tests, builds and
+  packs the project on the systems you choose, then makes a draft release. You check the draft and press Publish.
 - **Check:** tests and builds the project whenever `main` changes or someone opens a pull request, so you
   find out about problems before release day.
 - **Scan:** looks for security problems in the code, on the same changes and once a week.
+- **Retry:** runs jobs again if GitHub had no machine for them. You never need to start it.
 
 ## The five steps
 
@@ -14,7 +16,7 @@ Three workflows that any project can use, together or on their own:
 | --- | --- | --- |
 | 1. Test | Check that the code works | gh-release-kit |
 | 2. Build | Turn it into something people can run | gh-release-kit |
-| 3. Tag | Mark this exact commit as a version | you |
+| 3. Tag | Mark this exact commit as a version | you choose the version, gh-release-kit does the rest |
 | 4. Release | Attach the files and notes to the tag, as a draft | gh-release-kit |
 | 5. Check | Download it, open it, then publish | you |
 
@@ -27,7 +29,7 @@ or WSL:
 curl -fsSL https://raw.githubusercontent.com/veloxity343/gh-release-kit/v1/setup.sh | bash
 ```
 
-It adds all three workflows and a starter changelog, set up for the project's main branch. It never
+It adds all four workflows and a starter changelog, set up for the project's main branch. It never
 overwrites, commits or pushes anything. If the project already has its own release or scan workflow, it leaves
 that one out and says so. To choose the workflows, or the systems to release for, add them to the end:
 
@@ -41,7 +43,7 @@ asks you to add `--branch` with the name.
 
 Check and Scan start by themselves once the files are on the main branch, or in a pull request. To try
 Release, open the **Actions** tab and choose **Release**, then **Run workflow**. This is a practice run: it
-tests and builds, but makes no release. The files are at the bottom of the run's page, in the download ending
+tests and builds, but makes no release, as long as you leave the version empty. The files are at the bottom of the run's page, in the download ending
 in `-release`.
 
 To do it by hand instead, copy the files you want from `examples/` into `.github/workflows/`. Release also needs
@@ -49,22 +51,28 @@ a `CHANGELOG.md` at the top of the project.
 
 ## Release a version
 
-1. Set the project's own version number, if it has one (see [Version check](#version-check)).
-2. In `CHANGELOG.md`, add a section for the version, such as `## [1.0.0] - 2026-12-31`.
-3. Commit and push, then push the tag:
+1. As you work, write what's new under `## [Unreleased]` in `CHANGELOG.md`.
+2. When you want to release, open **Actions**, choose **Release**, then **Run workflow**, and type the version:
+   - `patch` for fixes, such as 1.2.3 to 1.2.4
+   - `minor` for new features, such as 1.2.3 to 1.3.0
+   - `major` for changes that break things for people, such as 1.2.3 to 2.0.0
+   - or an exact version, such as `1.0.0` or `1.0.0-beta.1`
+3. When it finishes, open the draft in **Releases**, download it, check it works, and publish.
 
-   ```
-   git tag v1.0.0
-   git push origin v1.0.0
-   ```
+The kit does everything between those steps. It sets the project's own version number, moves your notes under
+the new version, commits that to the main branch, tags it, tests, builds, and makes the draft. If there are no
+notes, it uses your commit messages and warns you to improve them.
 
-4. When the run finishes, open the draft in **Releases**, download it, check it works, and publish.
+If a build fails, fix the problem, push, and run it again with the same exact version. A version can be made again
+until it's published. After that, never change it: fix the problem and release the next one.
 
-Tags with a dash, such as `v1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
-Never change a published version. Fix the problem and release the next one.
+Versions with a dash, such as `1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 
-While it's still a draft, you can delete the tag, push it again and get an updated draft. Files from the earlier
-try are replaced or removed, but anything you attached by hand stays.
+You can also do it by hand: set the version, add its section to the changelog, commit, then push a tag such as
+`v1.0.0`. You need this if the main branch is protected and GitHub Actions isn't allowed to push to it.
+
+Making a version again updates its draft. Files from the earlier try are replaced or removed, but anything you
+attached by hand stays.
 
 GitHub doesn't allow spaces and most symbols in the names of release files, so `My App.exe` becomes
 `My.App.exe`.
@@ -97,7 +105,8 @@ If you set `files` to single files, give each system's file its own name. Your `
 Linux programs are built on GitHub's newest Ubuntu, so they may not start on much older systems.
 
 GitHub sometimes runs out of Macs, and drops jobs that wait too long. If a run stops with "The job was not
-acquired by Runner", open it in **Actions** and choose **Re-run failed jobs**. The jobs that passed are kept.
+acquired by Runner", Retry starts those jobs again, up to twice. The jobs that passed are kept. After that, open
+the run in **Actions** and choose **Re-run failed jobs**.
 
 ## Check every change
 
@@ -213,7 +222,7 @@ releases. The scan only has `languages` and `private`.
 ## Not yet tested
 
 - Using the kit from another repo. So far it has only run inside this one
-- On GitHub itself: stopping when the version is already published, removing files from an earlier draft, skipping
+- On GitHub itself: preparing a version, retrying dropped jobs, stopping when the version is already published, removing files from an earlier draft, skipping
   private repos, and using a project's own version file. The scripts for these are tested without GitHub
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
