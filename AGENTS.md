@@ -145,6 +145,11 @@ When behaviour or a setting changes, update these together:
    `python tests/test_draft.py`. The other tests can't cover this job. It needs `gh` and write access to
    the repo, because it pushes a temporary tag, which it deletes along with the draft.
 
+4. Before releasing a version, try it in
+   [gh-release-kit-test](https://github.com/veloxity343-labs/gh-release-kit-test), which uses the kit the way a
+   project does. Point its workflows at the exact commit, then release there: once normally, and once with a
+   version that's already published, which must stop. Its `main` is protected, so this tests the pull request too.
+
 Add a test for every bug you fix and every setting you add. Say what you tested, and don't claim the
 rest works. Keep "Not yet tested" in `README.md` up to date.
 
