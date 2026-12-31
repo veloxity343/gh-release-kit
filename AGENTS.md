@@ -1,8 +1,8 @@
 # gh-release-kit
 
-One reusable GitHub Actions workflow that tests, builds and packs a project, then makes a draft
-release. Projects share this workflow, so a mistake here can break all of their releases.
-Keep it small, predictable and easy to follow.
+One reusable GitHub Actions workflow that tests, builds and packs a project on the systems it chooses,
+then makes a draft release. Projects share this workflow, so a mistake here can break all of their
+releases. Keep it small, predictable and easy to follow.
 
 ## Core Rules
 
@@ -17,33 +17,38 @@ Keep it small, predictable and easy to follow.
 ## Layout
 
 - `.github/workflows/release.yml`: the whole implementation. It only runs when a project calls it.
+- `.github/workflows/test.yml`: tests the kit itself.
+- `tests/test_steps.py`: runs the workflow's scripts on made-up projects, without GitHub.
+- `tests/samples/`: one tiny real project of each type, which `test.yml` builds with the kit.
 - `examples/release.yml`: the short file a project copies. It calls the workflow at `@v1`.
 - `examples/CHANGELOG.md`: a starter changelog, in the format and style the release notes use.
 - `README.md`: the guide for people using the kit.
 
 ## How the Workflow Works
 
-The `build` job runs these steps in order:
+Four jobs run in order:
 
-1. **Changelog:** on a tag, copy that version's section from `CHANGELOG.md`. Tags with a dash, such as
-   `v1.0.0-beta.1`, use `## [Unreleased]`. This is first so a missing changelog fails quickly.
-2. **Detect:** find the type from files in `working-directory`. A `Makefile` only counts if nothing
-   else matches, because many projects use one as a shortcut.
-3. **Set up, test, build:** use the usual commands for the type, or the project's `test` and `build`.
-4. **Pack:** collect the files and add `SHA256SUMS.txt`.
-5. **Release notes:** on a tag, put the changelog section under `## What's new:`, then add the table of
-   downloads. The table comes from the project's `.github/release-downloads.md`, or is made from the
-   packed files.
-6. **Upload:** pass the files and notes to the next job as one artifact.
+1. **`plan`** checks everything it can before any build starts:
+   - On a tag, it copies that version's section from `CHANGELOG.md`. Tags with a dash, such as
+     `v1.0.0-beta.1`, use `## [Unreleased]`.
+   - It finds the type from files in `working-directory`. A `Makefile` only counts if nothing else
+     matches, because many projects use one as a shortcut.
+   - It turns `systems` into the list of machines for `build`.
+   - On a tag, it checks that the project's version number matches.
+2. **`build`** runs once for each system. It tests, builds and packs, using the usual commands for the
+   type or the project's own `test` and `build`.
+3. **`collect`** runs only if every build worked. It puts the files together, adds `SHA256SUMS.txt`, and
+   on a tag writes the notes. The downloads table comes from the project's
+   `.github/release-downloads.md`, or is made from the files.
+4. **`draft`** runs only on a tag. It stops if the version is already published, then makes the draft
+   with `softprops/action-gh-release`.
 
-The `draft` job runs only on a tag. It downloads that artifact, stops if the version is already
-published, and makes the draft with `softprops/action-gh-release`.
-
-A run without a tag is a practice run: all of `build`, and no release.
+A run without a tag is a practice run: `plan`, `build` and `collect`, with no notes and no release.
 
 ## Security
 
 - `build` runs the project's code and dependencies, so it only gets `contents: read`.
+- `plan` and `collect` read the project's files but never run its code.
 - `draft` is the only job with `contents: write`. It must never check out or run project code.
 - Pin every action to a full commit ID, with its version in a comment. Read the release notes before
   updating one.
@@ -55,17 +60,26 @@ A run without a tag is a practice run: all of `build`, and no release.
 - Keep the layout: the title `<name> <tag>`, `## What's new:`, then `### <name> Downloads` and its table.
 - People write what's new. Don't add GitHub's generated list of changes.
 - Every file name with `VERSION` in a project's own table must be in the release, or the run stops.
-- Don't claim a system the workflow can't know. A `custom` build says "Not specified".
+- Don't claim a system the workflow can't know. A `custom` build for one system says "Not specified".
 
 ## Changing Detection or Defaults
 
 - Add a project type only when a real project needs it. Until then, `build` and `files` cover it.
 - A new type needs all of these: detection, the list of allowed types, tool setup if needed, test,
-  build, pack, the downloads table, and a row in the README table.
+  build, pack, the downloads table, the version check if it has a version file, a sample in
+  `tests/samples/`, and a row in the README table.
 - A new detection rule can make an existing project match two types and stop. Treat that as a
   breaking change.
 - The project's own `type`, `test`, `build` and `files` settings always win over the defaults.
 - Missing tests give a warning. Failing tests stop the run.
+
+## Systems
+
+- Projects choose their systems. The default stays `linux`: never build for more than was asked.
+- The list is in three places: the `systems` description, `Choose the systems`, and `SYSTEMS` in
+  `collect`. Update `MACHINES` in `tests/test_steps.py` too, so the new one is tested.
+- Prefer GitHub's `-latest` machine names. The others have a version in them, so check now and then that
+  GitHub still offers them.
 
 ## Shell Scripts
 
@@ -84,17 +98,14 @@ When behaviour or a setting changes, update these together:
 
 ## Verification
 
-There is no automated test suite in this repository yet. For every workflow change:
+1. Run `python tests/test_steps.py`. It takes seconds and needs bash, git and PyYAML.
+2. Push to a branch and run the **Test** workflow on it, from the Actions tab or a pull request. It lints
+   the workflows, runs the same tests, and builds every sample on real machines.
+3. If the `draft` job changed, point one project at the branch (`...release.yml@my-branch`), push a test
+   tag such as `v1.0.0-beta.1`, and check the draft. The Test workflow can't cover this job.
 
-1. Run `actionlint .github/workflows/release.yml examples/release.yml`, with `shellcheck` installed so
-   it checks the scripts too.
-2. Push the change to a branch and point one project at it: `...release.yml@my-branch`.
-3. Do a practice run there with **Run workflow**, then download and open the files.
-4. If the notes, packing or `draft` job changed, also push a test tag such as `v0.0.1-beta.1` and check
-   the draft.
-
-Test the case you fixed and an ordinary project. Say which systems and project types you tested, and
-don't claim the others work. Keep "Not yet tested" in `README.md` up to date.
+Add a test for every bug you fix and every setting you add. Say what you tested, and don't claim the
+rest works. Keep "Not yet tested" in `README.md` up to date.
 
 ## Commits and Releases
 
@@ -106,7 +117,6 @@ don't claim the others work. Keep "Not yet tested" in `README.md` up to date.
 
 ## Out of Scope
 
-- Building for several systems in one release
 - Signing apps
 - Deploying websites, or publishing to npm, PyPI or an app store
 

@@ -20,5 +20,5 @@ jobs:
     #   files: |
     #     dist
     #   tool-version: "24"
-    #   runs-on: windows-latest
+    #   systems: linux, windows, macos
     #   working-directory: frontend

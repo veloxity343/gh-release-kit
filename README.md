@@ -1,7 +1,7 @@
 # gh-release-kit
 
 One release workflow that any project can use. Push a version tag and it tests, builds and packs the
-project, then makes a draft release. You check the draft and press Publish.
+project on the systems you choose, then makes a draft release. You check the draft and press Publish.
 
 ## The five steps
 
@@ -18,22 +18,58 @@ project, then makes a draft release. You check the draft and press Publish.
 1. Copy `examples/release.yml` to `.github/workflows/release.yml` in the project.
 2. Copy `examples/CHANGELOG.md` to the top of the project and edit it.
 3. Commit and push. In the **Actions** tab, choose **Release**, then **Run workflow**. This is a
-   practice run: it does everything except make a release. The files are at the bottom of the run's page.
+   practice run: it tests and builds, but makes no release. The files are at the bottom of the run's page,
+   in the download ending in `-release`.
 
 ## Release a version
 
-1. In `CHANGELOG.md`, add a section for the version, such as `## [1.0.0] - 2026-12-31`.
-2. Commit and push, then push the tag:
+1. Set the project's own version number, if it has one (see [Version check](#version-check)).
+2. In `CHANGELOG.md`, add a section for the version, such as `## [1.0.0] - 2026-12-31`.
+3. Commit and push, then push the tag:
 
    ```
    git tag v1.0.0
    git push origin v1.0.0
    ```
 
-3. When the run finishes, open the draft in **Releases**, download it, check it works, and publish.
+4. When the run finishes, open the draft in **Releases**, download it, check it works, and publish.
 
 Tags with a dash, such as `v1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 Never change a published version. Fix the problem and release the next one.
+
+## Choose the systems
+
+It builds for Linux only, unless the project's `release.yml` says otherwise:
+
+```yaml
+    with:
+      systems: linux, windows, macos
+```
+
+| Name | Builds for |
+| --- | --- |
+| `linux` | Linux, 64-bit |
+| `linux-arm` | Linux, 64-bit ARM |
+| `windows` | Windows, 64-bit |
+| `windows-arm` | Windows, 64-bit ARM |
+| `macos` | Macs with Apple Silicon |
+| `macos-intel` | Macs with Intel |
+
+Each system tests and builds the project on its own machine, and everything goes into one release. If
+any of them fails, there's no release. Each one takes its own share of your Actions minutes, so pick only
+what you need.
+
+If you set `files` to single files, give each system's file its own name. Your `build` command can use
+`$SYSTEM`, which holds the name from the table. Folders are zipped and named for you.
+
+Linux programs are built on GitHub's newest Ubuntu, so they may not start on much older systems.
+
+## Version check
+
+If the project has a version number of its own, it must match the tag, or the run stops before building.
+It looks in `package.json`, `Cargo.toml`, `pyproject.toml`, or `<Version>` in a .NET project. For a test
+version such as `v1.0.0-beta.1`, only `1.0.0` has to match. Projects without a version number aren't
+checked.
 
 ## Release notes
 
@@ -93,7 +129,7 @@ All optional, under `with:` in the project's `release.yml`.
 | `build` | The build command is different |
 | `files` | It can't find what to release. One path per line; folders are zipped |
 | `tool-version` | The project needs a certain Node, Python, Go or .NET version |
-| `runs-on` | The app must be built on `windows-latest` or `macos-latest` |
+| `systems` | You want more than Linux, or something else (see [Choose the systems](#choose-the-systems)) |
 | `working-directory` | The project is in a subfolder |
 
 ## Not yet tested
@@ -104,7 +140,6 @@ All optional, under `with:` in the project's `release.yml`.
 
 ## What it doesn't do
 
-- Build for several systems in one release
 - Sign apps
 - Put websites online, or publish to npm, PyPI or an app store
 
