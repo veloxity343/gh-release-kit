@@ -637,8 +637,27 @@ jobs:
                   "| :--- | :--- | :--- | :--- |",
               ] + ["| " + " | ".join(c.replace("|", "\\|") for c in (*where, first, other)) + " |" for where, first, other in rows])
 
+          # Release pages show every line break, so this joins the lines of a wrapped paragraph or list item.
+          def unwrap(text):
+              lines, code, last = [], False, ""
+              # Lines that never join the one before, and lines that nothing joins.
+              begins = r"\s*([-*+] |\d+[.)] |#|>|\||<|```|~~~|\[[^\]]+\]:|([-*_=] ?){3,}$)"
+              alone = r"\s*(#|>|\||<|```|~~~|\[[^\]]+\]:|([-*_=] ?){3,}$)"
+              for line in text.splitlines():
+                  fence = re.match(r"\s*(```|~~~)", line)
+                  # Two spaces or a backslash at the end mean the break is wanted.
+                  wanted = last.endswith(("  ", "\\"))
+                  if code or fence or wanted or not line.strip() or not last.strip() or re.match(begins, line) or re.match(alone, last):
+                      lines.append(line)
+                  else:
+                      lines[-1] += " " + line.strip()
+                  if fence:
+                      code = not code
+                  last = lines[-1]
+              return "\n".join(lines)
+
           with open("plan/changes.md", encoding="utf-8") as f:
-              changes = f.read().strip()
+              changes = unwrap(f.read().strip())
           with open("release/notes.md", "w", encoding="utf-8") as f:
               f.write(f"## What's new:\n\n{changes}\n\n{downloads}\n")
           PYTHON

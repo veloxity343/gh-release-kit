@@ -173,7 +173,8 @@ Select the file that matches your operating system and hardware architecture:
 
 In the changelog, start with the biggest changes, each with a short bold headline and a sentence or
 two. Put smaller ones in a list under **Also**, and finish with anything people must do to update. For
-a small release, a plain list is enough. `examples/CHANGELOG.md` shows both.
+a small release, a plain list is enough. `examples/CHANGELOG.md` shows both. Lines can be wrapped: the kit joins
+them, because release pages would show the breaks.
 
 The table is made from the files in the release. It's a best guess, so check it in the draft. To write
 your own, add `.github/release-downloads.md` to the project, starting from its `###` heading, with

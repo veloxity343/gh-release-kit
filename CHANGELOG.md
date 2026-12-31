@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Fixed: release notes broke in the middle of sentences if the changelog's lines were wrapped
+
 ## [1.0.0] - 2026-12-31
 
 **Release with one button.** Choose a version, and the kit sets the version number, updates the changelog, tags it,
