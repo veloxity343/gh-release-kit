@@ -1,0 +1,327 @@
+# The shared release workflow. Your projects call this file; it doesn't run on its own.
+# It works out the project type, tests, builds and packs it, then makes a DRAFT release.
+# Called without a tag (the "Run workflow" button) it does all that except the release.
+name: Release kit
+
+on:
+  workflow_call:
+    inputs:
+      type:
+        description: "auto, node, rust, go, dotnet, python, make or custom"
+        type: string
+        default: auto
+      test:
+        description: "Command that runs your tests, instead of the usual one. Use none to skip tests."
+        type: string
+        default: ""
+      build:
+        description: "Command that builds the project, instead of the usual one"
+        type: string
+        default: ""
+      files:
+        description: "What to release, one path or pattern per line. Folders are zipped."
+        type: string
+        default: ""
+      tool-version:
+        description: "Version of Node, Python, Go or .NET to use"
+        type: string
+        default: ""
+      runs-on:
+        description: "ubuntu-latest, windows-latest or macos-latest"
+        type: string
+        default: ubuntu-latest
+      working-directory:
+        description: "Folder the project is in, if it isn't the top of the repo"
+        type: string
+        default: "."
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs your code and its dependencies, so it only gets read access to the repo.
+  build:
+    name: Test and build
+    runs-on: ${{ inputs.runs-on }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      TYPE: ${{ inputs.type }}
+      TEST: ${{ inputs.test }}
+      BUILD: ${{ inputs.build }}
+      FILES: ${{ inputs.files }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # First, so a forgotten changelog stops the run straight away.
+      - name: Get the notes from CHANGELOG.md
+        if: github.ref_type == 'tag'
+        working-directory: ${{ github.workspace }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          heading="$version"
+          if [[ "$version" == *-* ]]; then heading="Unreleased"; fi
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::Add a CHANGELOG.md with a '## [$heading]' section"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/kit/files"
+          awk -v h="## [$heading]" 'index($0, h) == 1 { found = 1; next } found && /^## \[/ { exit } found' CHANGELOG.md > "$RUNNER_TEMP/kit/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/kit/notes.md"; then
+            echo "::error::CHANGELOG.md has nothing under '## [$heading]'"
+            exit 1
+          fi
+
+      - name: Detect the project type
+        id: detect
+        run: |
+          type="$TYPE"
+          if [ "$type" = auto ]; then
+            found=()
+            if [ -f package.json ]; then found+=(node); fi
+            if [ -f Cargo.toml ]; then found+=(rust); fi
+            if [ -f go.mod ]; then found+=(go); fi
+            if [ -f pyproject.toml ]; then found+=(python); fi
+            if compgen -G '*.sln' > /dev/null || compgen -G '*.slnx' > /dev/null || compgen -G '*.csproj' > /dev/null; then found+=(dotnet); fi
+            # Lots of projects have a Makefile as a shortcut, so it only counts on its own.
+            if [ ${#found[@]} -eq 0 ] && [ -f Makefile ]; then found+=(make); fi
+            if [ ${#found[@]} -eq 1 ]; then
+              type="${found[0]}"
+            elif [ -n "$BUILD" ] && [ -n "$FILES" ]; then
+              type=custom
+            elif [ ${#found[@]} -eq 0 ]; then
+              echo "::error::Couldn't tell what kind of project this is. Set 'build' and 'files', or 'working-directory' if it's in a subfolder."
+              exit 1
+            else
+              echo "::error::This looks like more than one kind of project (${found[*]}). Set 'type' to the one to release, or set 'build' and 'files'."
+              exit 1
+            fi
+          fi
+          case "$type" in
+            node|rust|go|python|dotnet|make) ;;
+            custom)
+              if [ -z "$BUILD" ] || [ -z "$FILES" ]; then
+                echo "::error::Type custom needs both 'build' and 'files'"
+                exit 1
+              fi ;;
+            *) echo "::error::Unknown type '$type'"; exit 1 ;;
+          esac
+          echo "type=$type" >> "$GITHUB_OUTPUT"
+          echo "Project type: **$type**" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Rust, make and a C compiler are already on GitHub's Linux machines.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.detect.outputs.type == 'node'
+        with:
+          node-version: ${{ inputs.tool-version || 'lts/*' }}
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        if: steps.detect.outputs.type == 'python'
+        with:
+          python-version: ${{ inputs.tool-version || '3.x' }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: steps.detect.outputs.type == 'go'
+        with:
+          go-version: ${{ inputs.tool-version || 'stable' }}
+          cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        if: steps.detect.outputs.type == 'dotnet'
+        with:
+          dotnet-version: ${{ inputs.tool-version || '10.0.x' }}
+
+      - name: Install dependencies
+        if: steps.detect.outputs.type == 'node'
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            npm install -g corepack && corepack enable
+            pnpm install --frozen-lockfile
+          elif [ -f yarn.lock ]; then
+            npm install -g corepack && corepack enable
+            if [ -f .yarnrc.yml ]; then yarn install --immutable; else yarn install --frozen-lockfile; fi
+          elif [ -f package-lock.json ]; then
+            npm ci
+          else
+            echo "::warning::No lockfile, so each build may get different dependency versions. Commit package-lock.json."
+            npm install
+          fi
+
+      - name: Test
+        env:
+          KIND: ${{ steps.detect.outputs.type }}
+        run: |
+          skip() { echo "::warning::No tests were run: $1"; exit 0; }
+          if [ "$TEST" = none ]; then skip "test is set to none"; fi
+          if [ -n "$TEST" ]; then bash -e -o pipefail -c "$TEST"; exit; fi
+          case "$KIND" in
+            node)
+              script=$(node -p "require('./package.json').scripts?.test ?? ''")
+              # npm init writes a test script that only prints this and fails.
+              if [ -z "$script" ] || [[ "$script" == *"no test specified"* ]]; then skip "package.json has no test script"; fi
+              npm test ;;
+            rust) cargo test --workspace ;;
+            go) go test ./... ;;
+            dotnet) dotnet test ;;
+            python)
+              if [ ! -d tests ] && [ ! -d test ] && ! compgen -G 'test_*.py' > /dev/null; then skip "there is no tests folder"; fi
+              python -m pip install pytest .
+              python -m pytest ;;
+            make)
+              if ! grep -q '^test:' Makefile; then skip "the Makefile has no test rule"; fi
+              make test ;;
+            custom) skip "set 'test' to run some" ;;
+          esac
+
+      - name: Build
+        env:
+          KIND: ${{ steps.detect.outputs.type }}
+          OUT: ${{ runner.temp }}/kit-build
+        run: |
+          mkdir -p "$OUT"
+          if [ -n "$BUILD" ]; then bash -e -o pipefail -c "$BUILD"; exit; fi
+          case "$KIND" in
+            node)
+              if [ -z "$(node -p "require('./package.json').scripts?.build ?? ''")" ]; then
+                echo "::error::package.json has no build script. Add one, or set 'build' and 'files'."
+                exit 1
+              fi
+              npm run build ;;
+            rust)
+              if [ -f Cargo.lock ]; then cargo build --release --locked; else cargo build --release; fi ;;
+            go) go build -o "$OUT/" ./... ;;
+            python)
+              python -m pip install build
+              python -m build --outdir "$OUT" ;;
+            make) make ;;
+            dotnet)
+              apps=()
+              while IFS= read -r project; do apps+=("$project"); done < <(find . -name '*.csproj' -not -path '*/obj/*' -exec grep -liE '<OutputType>(Win)?Exe</OutputType>|Sdk="Microsoft\.NET\.Sdk\.Web"' {} +)
+              if [ ${#apps[@]} -ne 1 ]; then
+                echo "::error::Expected one app project but found ${#apps[@]}. Set 'build' to a dotnet publish command, and 'files' to its output folder."
+                exit 1
+              fi
+              if [ "$RUNNER_OS" != Windows ] && grep -qi -- '-windows' "${apps[0]}"; then
+                echo "::error::This is a Windows app. Set 'runs-on' to windows-latest."
+                exit 1
+              fi
+              dotnet publish "${apps[0]}" -c Release -o "$OUT" ;;
+          esac
+
+      - name: Pack the files
+        env:
+          KIND: ${{ steps.detect.outputs.type }}
+          OUT: ${{ runner.temp }}/kit-build
+          DEST: ${{ runner.temp }}/kit/files
+        run: |
+          mkdir -p "$DEST"
+          version=dev
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; fi
+          name="${GITHUB_REPOSITORY#*/}-$version-$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')"
+          py=python3
+          if ! command -v python3 > /dev/null; then py=python; fi
+          pack() { "$py" -c 'import shutil, sys; shutil.make_archive(sys.argv[1], "zip", sys.argv[2])' "$DEST/$2" "$1"; }
+          has_files() { [ -d "$1" ] && [ -n "$(ls -A "$1")" ]; }
+
+          if [ -n "$FILES" ]; then
+            shopt -s nullglob
+            while IFS= read -r pattern; do
+              pattern="${pattern%$'\r'}"
+              if [ -z "${pattern//[[:space:]]/}" ]; then continue; fi
+              matches=()
+              while IFS= read -r match; do matches+=("$match"); done < <(compgen -G "$pattern" || true)
+              if [ ${#matches[@]} -eq 0 ]; then
+                echo "::error::Nothing matches '$pattern' in 'files'"
+                exit 1
+              fi
+              for match in "${matches[@]}"; do
+                base="$(basename "$match")"
+                if [ -d "$match" ]; then target="$name-$base.zip"; else target="$base"; fi
+                if [ -e "$DEST/$target" ]; then
+                  echo "::error::Two things in 'files' would both be called $target"
+                  exit 1
+                fi
+                if [ -d "$match" ]; then pack "$match" "$name-$base"; else cp "$match" "$DEST/"; fi
+              done
+            done <<< "$FILES"
+          else
+            case "$KIND" in
+              node)
+                for folder in dist build out; do
+                  if has_files "$folder"; then pack "$folder" "$name"; break; fi
+                done ;;
+              rust)
+                for file in target/release/*; do
+                  case "$file" in *.d|*.rlib|*.so|*.dylib|*.dll|*.pdb) continue ;; esac
+                  if [ -f "$file" ] && [ -x "$file" ]; then cp "$file" "$OUT/"; fi
+                done
+                if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+              make)
+                # Programs that make created, rather than scripts that were already in the repo.
+                while IFS= read -r file; do
+                  if [ -f "$file" ] && [ -x "$file" ] && grep -qE '^(ELF|Mach-O).*executable' <<< "$(file -b "$file")"; then cp "$file" "$OUT/"; fi
+                done < <(git -c core.quotePath=false ls-files --others)
+                if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+              python) cp "$OUT"/* "$DEST/" ;;
+              go|dotnet) if has_files "$OUT"; then pack "$OUT" "$name"; fi ;;
+            esac
+          fi
+
+          if ! has_files "$DEST"; then
+            echo "::error::The build worked, but I couldn't find what to release. Set 'files' to the file or folder it makes."
+            exit 1
+          fi
+          # Lets people check that their download is complete and unchanged.
+          (cd "$DEST" && sha256sum -- * > "$OUT.sha256" && mv "$OUT.sha256" SHA256SUMS.txt)
+          { echo; echo "Files:"; echo '```'; ls -1 "$DEST"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/kit
+          if-no-files-found: error
+
+  # The only job that can write to the repo, and it runs none of your project's code.
+  draft:
+    name: Make the draft release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files
+          path: kit
+
+      - name: Stop if this version is already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> error.txt) || {
+            if ! grep -q 'release not found' error.txt; then cat error.txt; exit 1; fi
+            state=none
+          }
+          if [ "$state" = false ]; then
+            echo "::error::$GITHUB_REF_NAME is already published. Release a new version instead of changing it."
+            exit 1
+          fi
+
+      - name: Make the draft
+        id: draft
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: kit/notes.md
+          generate_release_notes: true
+          files: kit/files/*
+          fail_on_unmatched_files: true
+
+      - name: Say what to do next
+        env:
+          URL: ${{ steps.draft.outputs.url }}
+        run: echo "Draft ready. Download it, check it works, then press Publish. $URL" >> "$GITHUB_STEP_SUMMARY"
