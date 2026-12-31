@@ -1,0 +1,84 @@
+# The shared security scan: looks for vulnerabilities with CodeQL, GitHub's code scanner. Your projects call
+# this file; it doesn't run on its own.
+# Findings go to the repo's Security tab and show on pull requests. They don't fail the run.
+name: Scan kit
+
+on:
+  workflow_call:
+    inputs:
+      languages:
+        description: "auto, or any of actions, c-cpp, csharp, go, javascript-typescript, python and rust, separated by commas"
+        type: string
+        default: auto
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Find the languages
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.languages.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Choose the languages
+        id: languages
+        env:
+          LANGUAGES: ${{ inputs.languages }}
+        run: |
+          chosen="$(echo "$LANGUAGES" | tr ',[:upper:]' ' [:lower:]')"
+          if [ "${chosen// /}" = auto ]; then
+            chosen=""
+            has() { [ -n "$(git ls-files -- "$@")" ]; }
+            if has '.github/workflows/*.yml' '.github/workflows/*.yaml'; then chosen="$chosen actions"; fi
+            if has '*.c' '*.cc' '*.cpp' '*.cxx'; then chosen="$chosen c-cpp"; fi
+            if has '*.cs'; then chosen="$chosen csharp"; fi
+            if has '*.go'; then chosen="$chosen go"; fi
+            if has '*.js' '*.jsx' '*.mjs' '*.cjs' '*.ts' '*.tsx'; then chosen="$chosen javascript-typescript"; fi
+            if has '*.py'; then chosen="$chosen python"; fi
+            if has '*.rs'; then chosen="$chosen rust"; fi
+          fi
+          matrix=""
+          for language in $chosen; do
+            case "$language" in
+              actions|c-cpp|csharp|javascript-typescript|python|rust) mode=none ;;
+              go) mode=autobuild ;; # CodeQL can't read Go without building it
+              *)
+                echo "::error::Unknown language '$language'. 'languages' can have actions, c-cpp, csharp, go, javascript-typescript, python and rust."
+                exit 1 ;;
+            esac
+            if [[ "$matrix" == *"\"$language\""* ]]; then continue; fi
+            matrix="$matrix${matrix:+,}{\"language\":\"$language\",\"mode\":\"$mode\"}"
+          done
+          if [ -z "$matrix" ]; then
+            echo "::error::Found nothing CodeQL can scan. Set 'languages', or remove the scan from this project."
+            exit 1
+          fi
+          echo "matrix={\"include\":[$matrix]}" >> "$GITHUB_OUTPUT"
+          echo "Scanning: $chosen" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  scan:
+    name: Scan (${{ matrix.language }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # to add findings to the Security tab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.mode }}
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}

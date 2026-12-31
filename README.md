@@ -1,11 +1,12 @@
 # gh-release-kit
 
-Two workflows that any project can use, together or on their own:
+Three workflows that any project can use, together or on their own:
 
 - **Release:** push a version tag and it tests, builds and packs the project on the systems you choose, then
   makes a draft release. You check the draft and press Publish.
 - **Check:** tests and builds the project whenever `main` changes or someone opens a pull request, so you
   find out about problems before release day.
+- **Scan:** looks for security problems in the code, on the same changes and once a week.
 
 ## The five steps
 
@@ -25,8 +26,8 @@ Two workflows that any project can use, together or on their own:
    practice run: it tests and builds, but makes no release. The files are at the bottom of the run's page,
    in the download ending in `-release`.
 
-To check every change too, copy `examples/check.yml` to `.github/workflows/check.yml`. It needs no
-changelog.
+To check every change too, copy `examples/check.yml` to `.github/workflows/check.yml`. To scan for security
+problems, copy `examples/scan.yml` to `.github/workflows/scan.yml`. Neither needs a changelog.
 
 ## Release a version
 
@@ -88,6 +89,19 @@ merging, remove its `paths-ignore` lines, or those pull requests will wait forev
 
 To save time, check on Linux only and leave the other systems for releases, unless the code behaves
 differently on each.
+
+## Scan for security problems
+
+The scan uses [CodeQL](https://codeql.github.com), GitHub's own scanner. It finds the languages in the project
+by itself: C and C++, C#, Go, JavaScript and TypeScript, Python, Rust, and GitHub workflows. To choose them,
+set `languages`.
+
+Findings go to the project's **Security** tab, under **Code scanning**, and show on pull requests. They don't
+fail the run. Look at each one and either fix it or dismiss it with a reason. No findings doesn't prove the
+code is safe.
+
+- It's free for public repos. Private ones need GitHub's paid Code Security.
+- It can't run alongside CodeQL's **default setup** in the project's settings. Use one or the other.
 
 ## Version check
 
@@ -152,7 +166,7 @@ much bigger, add this to a `<PropertyGroup>` in the app's `.csproj`:
 ## Settings
 
 All optional, under `with:` in the project's `release.yml` or `check.yml`. `name` and `files` only matter for
-releases.
+releases. The scan's only setting is `languages`.
 
 | Setting | Use it when |
 | --- | --- |

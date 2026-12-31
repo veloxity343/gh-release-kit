@@ -1,0 +1,26 @@
+# Scans the kit itself. The samples cover every language, so this tests scan.yml too. Projects that use the
+# kit don't need this file.
+name: Self-scan
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/**
+      - tests/**
+  pull_request:
+    paths:
+      - .github/workflows/**
+      - tests/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/scan.yml

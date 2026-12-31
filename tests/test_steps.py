@@ -1,4 +1,4 @@
-"""Runs the scripts inside check.yml and release.yml on small made-up projects, without GitHub.
+"""Runs the scripts inside the shared workflows on small made-up projects, without GitHub.
 
 Needs bash, git, Python 3.11 or later and PyYAML. Run it from the top of the repo:
 python tests/test_steps.py
@@ -12,6 +12,8 @@ WORKFLOWS = {name: yaml.load((ROOT / f".github/workflows/{name}.yml").read_text(
              for name in ("check", "release")}
 JOBS = {**WORKFLOWS["check"]["jobs"], "draft": WORKFLOWS["release"]["jobs"]["draft"]}
 STEPS = {step["name"]: step["run"] for job in JOBS.values() for step in job["steps"] if "run" in step}
+SCAN = yaml.load((ROOT / ".github/workflows/scan.yml").read_text(encoding="utf-8"), yaml.BaseLoader)
+FIND_LANGUAGES = next(step["run"] for step in SCAN["jobs"]["plan"]["steps"] if "run" in step)
 CHANGELOG = (ROOT / "examples/CHANGELOG.md").read_text(encoding="utf-8")
 MACHINES = {"linux": ("Linux", "X64"), "linux-arm": ("Linux", "ARM64"), "windows": ("Windows", "X64"),
             "windows-arm": ("Windows", "ARM64"), "macos": ("macOS", "ARM64"), "macos-intel": ("macOS", "X64")}
@@ -79,6 +81,23 @@ def release(project, tag="v0.2.0", for_release=True, **inputs):
     files.remove("SHA256SUMS.txt")
     notes = (collect / "release/notes.md").read_text(encoding="utf-8") if tag else None
     return files, notes, collect / "release/files"
+
+
+def languages(files, chosen="auto"):
+    """Returns the languages scan.yml would scan, each with its build mode."""
+    repo = pathlib.Path(tempfile.mkdtemp())
+    for file in files:
+        (repo / file).parent.mkdir(parents=True, exist_ok=True)
+        (repo / file).write_text("", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    env = {**os.environ, "LANGUAGES": chosen, "GITHUB_OUTPUT": str(repo / "out"), "GITHUB_STEP_SUMMARY": str(repo / "sum")}
+    done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", FIND_LANGUAGES],
+                          cwd=repo, env=env, capture_output=True, text=True)
+    if done.returncode:
+        raise Stopped(done.stdout + done.stderr)
+    matrix = json.loads((repo / "out").read_text().split("=", 1)[1])
+    return {entry["language"]: entry["mode"] for entry in matrix["include"]}
 
 
 def make(*files):
@@ -235,6 +254,25 @@ class Tests(unittest.TestCase):
             check(PAGE)
         self.assertIn("Set 'test' or 'build'", str(caught.exception))
 
+    # Security scan
+
+    def test_scan_finds_the_languages(self):
+        files = [".github/workflows/a.yml", "src/a.c", "a b/a.cs", "a.go", "web/a.tsx", "a.py", "src/a.rs", "a.md"]
+        self.assertEqual(languages(files), {
+            "actions": "none", "c-cpp": "none", "csharp": "none", "go": "autobuild",
+            "javascript-typescript": "none", "python": "none", "rust": "none"})
+        self.assertEqual(languages(["src/deep/a.py", "notes.txt"]), {"python": "none"})
+
+    def test_scan_only_the_chosen_languages(self):
+        self.assertEqual(languages(["a.py", "a.go"], "Go, go"), {"go": "autobuild"})
+
+    def test_scan_stops_if_the_languages_are_unclear(self):
+        for files, chosen, message in ((["a.md"], "auto", "Found nothing"), (["a.py"], "cobol", "Unknown language 'cobol'"),
+                                       (["a.py"], " ", "Found nothing")):
+            with self.assertRaises(Stopped) as caught:
+                languages(files, chosen)
+            self.assertIn(message, str(caught.exception))
+
     # The workflow files
 
     def test_release_passes_every_setting_on(self):
@@ -246,13 +284,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(WORKFLOWS["release"]["jobs"]["build"]["with"], {"for-release": "true", **passed})
 
     def test_inputs_reach_scripts_only_through_env(self):
-        for name, script in STEPS.items():
+        for name, script in {**STEPS, "Choose the languages": FIND_LANGUAGES}.items():
             self.assertNotIn("${{", script, name)
 
     def test_only_the_draft_job_can_write(self):
         self.assertEqual({name for name, job in JOBS.items() if job.get("permissions")}, {"draft"})
         for workflow in WORKFLOWS.values():
             self.assertEqual(workflow["permissions"], {"contents": "read"})
+
+    def test_the_scan_can_only_write_findings(self):
+        self.assertEqual(SCAN["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", SCAN["jobs"]["plan"])
+        self.assertEqual(SCAN["jobs"]["scan"]["permissions"], {"contents": "read", "security-events": "write"})
 
 
 if __name__ == "__main__":

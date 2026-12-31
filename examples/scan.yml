@@ -1,0 +1,21 @@
+# Copy to .github/workflows/scan.yml in your project.
+name: Scan
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"] # changes to notes and guides don't need a scan
+  pull_request:
+    paths-ignore: ["**.md"]
+  schedule:
+    - cron: "23 5 * * 1" # Mondays, because new kinds of vulnerability turn up in code that hasn't changed
+
+jobs:
+  scan:
+    permissions:
+      contents: read
+      security-events: write
+    uses: veloxity343/gh-release-kit/.github/workflows/scan.yml@v1
+    # Optional. Remove the # to choose the languages instead of finding them automatically.
+    # with:
+    #   languages: python, javascript-typescript
