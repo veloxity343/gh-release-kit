@@ -41,9 +41,10 @@ here can break all of their checks and releases. Keep it small, predictable and 
 
 ## How It Works
 
-When someone chooses a version, `prepare.yml` pushes a commit and a tag, then starts the release workflow again on
-that tag. GitHub doesn't start workflows for a tag that a workflow pushed, so it has to do this itself. It's a
-separate workflow because it needs more access than `release.yml`.
+When someone chooses a version, `prepare.yml` pushes a commit and a tag, or a branch for a pull request if the
+main branch is protected. After that pull request is merged, it runs again to push the tag. Either way, it then
+starts the release workflow again on the tag, because GitHub doesn't do that for a tag that a workflow pushed.
+It's a separate workflow because it needs more access than `release.yml`.
 
 For a release, four jobs run in order. The first three are in `check.yml`:
 
@@ -79,6 +80,9 @@ quicker build commands. Anything only a release needs must depend on `for-releas
 - Every job needs `timeout-minutes`, so a stuck one can't use hours of someone's Actions minutes.
 - Only `draft` and `prepare` have `contents: write`. `draft` must never check out the project. `prepare` edits its
   files, but must never run its code.
+- Assume every project has contributors. Never push past branch protection, or tell people to let GitHub Actions
+  bypass it. `prepare` uses a pull request when the main branch refuses its push, and never forces a branch.
+- After a merge, `prepare` only acts on a `release/v` branch from the same repo, merged into the main branch.
 - `retry` can start jobs again, and nothing else. It must never retry a real failure.
 - Pin every action to a full commit ID, with its version in a comment. Read the release notes before
   updating one.

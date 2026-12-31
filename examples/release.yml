@@ -4,6 +4,9 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  pull_request: # only to carry on after a release pull request is merged
+    types: [closed]
+    branches: [main]
   workflow_dispatch: # the "Run workflow" button
     inputs:
       version:
@@ -12,8 +15,9 @@ on:
 
 jobs:
   # Sets the version, updates the changelog, commits and tags. Then it starts this workflow again on the tag.
+  # If the main branch is protected, it prepares a pull request first.
   prepare:
-    if: inputs.version != ''
+    if: inputs.version != '' || (github.event.pull_request.merged && startsWith(github.head_ref, 'release/v'))
     permissions:
       contents: write
       actions: write
@@ -23,7 +27,7 @@ jobs:
       # working-directory: frontend
 
   release:
-    if: inputs.version == ''
+    if: inputs.version == '' && github.event_name != 'pull_request'
     permissions:
       contents: write
     uses: veloxity343/gh-release-kit/.github/workflows/release.yml@v1

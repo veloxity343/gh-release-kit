@@ -68,14 +68,27 @@ until it's published. After that, never change it: fix the problem and release t
 
 Versions with a dash, such as `1.0.0-beta.1`, become pre-releases and use the `## [Unreleased]` notes.
 
+If the main branch is protected, the kit can't push to it, and shouldn't. It prepares a pull request instead, and
+the run's page has a link to open it. Once it's reviewed and merged, the release carries on by itself.
+
 You can also do it by hand: set the version, add its section to the changelog, commit, then push a tag such as
-`v1.0.0`. You need this if the main branch is protected and GitHub Actions isn't allowed to push to it.
+`v1.0.0`.
 
 Making a version again updates its draft. Files from the earlier try are replaced or removed, but anything you
 attached by hand stays.
 
 GitHub doesn't allow spaces and most symbols in the names of release files, so `My App.exe` becomes
 `My.App.exe`.
+
+## Working with contributors
+
+- **Protect the main branch**, so changes need a pull request and a review. Don't let GitHub Actions bypass that:
+  the exception would cover every workflow, including one that a contributor adds.
+- **Anyone with write access can prepare a release, and publish one.** GitHub has no separate permission for
+  publishing, so give write access only to people you'd trust with that.
+- **Pull requests from forks can't release anything.** Their checks run with read-only access.
+- **Whoever can move this repo's `v1` tag can change every project that uses it.** Protect that tag and this repo's
+  main branch too.
 
 ## Choose the systems
 

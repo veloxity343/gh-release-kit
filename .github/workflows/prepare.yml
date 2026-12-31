@@ -2,15 +2,17 @@
 # You choose the version. It sets that number in the project, moves the changelog's Unreleased notes under it,
 # commits, tags, and starts the project's release workflow on the tag. That makes a draft, so nothing is public
 # until you publish it.
+# If the main branch is protected, it pushes a release/ branch for a pull request instead. When that's merged, it
+# runs again to do the rest. It never needs permission to skip the protection.
 name: Prepare kit
 
 on:
   workflow_call:
     inputs:
       version:
-        description: "patch, minor, major, or an exact version such as 1.2.0 or 1.2.0-beta.1"
+        description: "patch, minor, major, or an exact version such as 1.2.0 or 1.2.0-beta.1. Empty after a merge."
         type: string
-        required: true
+        default: ""
       working-directory:
         description: "Folder the project is in, if it isn't the top of the repo"
         type: string
@@ -22,14 +24,21 @@ permissions:
 jobs:
   prepare:
     name: Prepare the version
+    # After a merge, only for the kit's own branches in this repo. Never for a fork or an unmerged pull request.
+    if: >-
+      github.event_name != 'pull_request' || (github.event.pull_request.merged
+      && startsWith(github.head_ref, 'release/v')
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write # to push the commit and the tag
+      contents: write # to push the commit or branch, and the tag
       actions: write # to start the release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.ref }}
           fetch-depth: 0 # all the tags, and the commits since the last one
           persist-credentials: false
 
@@ -40,6 +49,7 @@ jobs:
           FOLDER: ${{ inputs.working-directory }}
           MAIN: ${{ github.event.repository.default_branch }}
           WORKFLOW: ${{ github.workflow_ref }}
+          MERGED: ${{ github.head_ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "$GITHUB_ACTOR"
@@ -76,8 +86,33 @@ jobs:
                   stop(f"Couldn't look up {tag}: {done.stderr.strip()}")
               return done.stdout.strip() == "false"
 
+          def start_release(tag):
+              # A tag pushed by a workflow doesn't start other workflows, so this does.
+              run("gh", "workflow", "run", os.path.basename(os.environ["WORKFLOW"].split("@")[0]), "--ref", tag)
+              say(f"**{tag}** is ready and its release run has started. The draft will be in Releases when it finishes.")
+
+          def say(text):
+              print(text)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write(text + "\n")
+
+          NUMBER = r"\d+\.\d+\.\d+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?"
+
+          # After a release pull request is merged, only the tag is left to do.
+          if os.environ["MERGED"]:
+              tag = os.environ["MERGED"].removeprefix("release/")
+              if not re.fullmatch("v" + NUMBER, tag):
+                  stop(f"The branch {os.environ['MERGED']} isn't named after a version.")
+              if published(tag):
+                  stop(f"{tag} is already published. Choose a new version instead of changing it.")
+              run("git", "tag", "--force", tag)
+              run("git", "push", "origin", f"+refs/tags/{tag}")
+              start_release(tag)
+              sys.exit()
+
           # Which version
 
+          before = run("git", "rev-parse", "HEAD").strip()
           if os.environ["GITHUB_REF_NAME"] != main or os.environ["GITHUB_REF_TYPE"] != "branch":
               stop(f"Releases are made from {main}. Choose it under 'Use workflow from' and run this again.")
           tags = run("git", "tag", "--list", "v*").split()
@@ -91,7 +126,7 @@ jobs:
               major, minor, patch = latest or (0, 0, 0)
               version = {"patch": f"{major}.{minor}.{patch + 1}", "minor": f"{major}.{minor + 1}.0", "major": f"{major + 1}.0.0"}[version.lower()]
           version = version.removeprefix("v")
-          if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?", version):
+          if not re.fullmatch(NUMBER, version):
               stop(f"'{version}' isn't a version. Use patch, minor, major, or a number such as 1.2.0 or 1.2.0-beta.1.")
           tag, plain, test_version = f"v{version}", version.split("-")[0], "-" in version
           if tag in tags:
@@ -193,13 +228,20 @@ jobs:
           # Both or neither. The + only matters for a version that was tried before and never published.
           push = subprocess.run(["git", "push", "--atomic", "origin", f"HEAD:refs/heads/{main}", f"+refs/tags/{tag}"],
                                 capture_output=True, text=True)
-          if push.returncode:
-              print(push.stderr)
-              stop(f"GitHub refused the push, so nothing was changed. If {main} just changed, run this again. If it's protected, let GitHub Actions bypass the rule, or prepare the version by hand.")
-          workflow = os.path.basename(os.environ["WORKFLOW"].split("@")[0])
-          # A tag pushed by a workflow doesn't start other workflows, so this does.
-          run("gh", "workflow", "run", workflow, "--ref", tag)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-              summary.write(f"**{tag}** is ready and its release run has started. The draft will be in Releases when it finishes.\n")
-          print(f"Started the release of {tag}")
+          if not push.returncode:
+              start_release(tag)
+              sys.exit()
+          print(push.stderr)
+          if run("git", "ls-remote", "origin", f"refs/heads/{main}").split()[0] != before:
+              stop(f"{main} changed while this was running, so nothing was pushed. Run it again.")
+          if run("git", "rev-parse", "HEAD").strip() == before:
+              stop(f"{main} already has everything for {tag}, but GitHub refused the tag. Check the project's rules for tags.")
+          # Not forced, so it can't overwrite changes that someone made to the branch.
+          branch = f"release/{tag}"
+          if subprocess.run(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], capture_output=True).returncode:
+              stop(f"Couldn't push {branch}. If it's already there, merge its pull request, or delete the branch and run this again.")
+          # A person opens it, because checks don't start on a pull request that a workflow opened.
+          link = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/compare/{main}...{branch}?expand=1&title=Release+{tag}"
+          print(f"::notice::{main} is protected, so {tag} needs a pull request: {link}")
+          say(f"{main} is protected, so **{tag}** needs a review. [Open the pull request]({link}) and merge it. The release then starts by itself.")
           PYTHON

@@ -195,10 +195,18 @@ class Project:
         self.git("add", "-A")
         self.git("commit", "-q", "--allow-empty", "-m", message)
 
-    def prepare(self, version, state="false", branch="main", folder="."):
+    def protect(self):
+        hook = self.github / "hooks/update"
+        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/main ]\n')
+        hook.chmod(0o755)
+
+    def refs(self):
+        return self.git("for-each-ref", cwd=self.github)
+
+    def prepare(self, version, state="false", branch="main", folder=".", merged=""):
         env = {**with_fake_gh(), "VERSION": version, "FOLDER": folder, "MAIN": "main", "GITHUB_REF_NAME": branch,
                "GITHUB_REF_TYPE": "branch", "WORKFLOW": "someone/my-app/.github/workflows/ship.yml@refs/heads/main",
-               "GITHUB_ACTOR": "someone", "GITHUB_ACTOR_ID": "1", "DRAFT": state, "CALLS": str(self.top / "calls"),
+               "MERGED": merged, "GITHUB_SERVER_URL": "https://github.com", "GITHUB_ACTOR": "someone", "GITHUB_ACTOR_ID": "1", "DRAFT": state, "CALLS": str(self.top / "calls"),
                "GITHUB_STEP_SUMMARY": str(self.top / "summary")}
         return bash(script("prepare"), self.repo, env)
 
@@ -482,14 +490,60 @@ class Tests(unittest.TestCase):
                 project.prepare(version, **options)
             self.assertIn(message, str(caught.exception))
             self.assertEqual(project.git("for-each-ref", cwd=project.github), before)
-        # A push that GitHub refuses changes neither the branch nor the tag.
-        hook = project.github / "hooks/update"
-        hook.write_text('#!/bin/sh\n[ "$1" != refs/heads/main ]\n')
-        hook.chmod(0o755)
+
+    def test_prepare_uses_a_pull_request_if_main_is_protected(self):
+        project = Project({"CHANGELOG.md": "## [Unreleased]\n\n- a\n"}, tags=["v1.0.0"])
+        project.protect()
+        before = project.git("rev-parse", "main", cwd=project.github)
+        printed = project.prepare("patch")
+        self.assertIn("https://github.com/someone/my-app/compare/main...release/v1.0.1?expand=1", printed)
+        self.assertEqual(project.git("rev-parse", "main", cwd=project.github), before)
+        self.assertEqual(project.git("tag", cwd=project.github).split(), ["v1.0.0"])
+        self.assertFalse((project.top / "calls").exists())
+        self.assertIn("## [1.0.1]", project.at("release/v1.0.1", "CHANGELOG.md"))
+        # Someone improves the notes on the branch. Pressing the button again mustn't undo that.
+        project.commit("Better notes", {"CHANGELOG.md": "## [1.0.1]\n\n- better\n"})
+        project.git("push", "-q", "origin", "HEAD:release/v1.0.1")
+        improved = project.refs()
+        project.git("reset", "-q", "--hard", before.strip())
+        project.git("tag", "--delete", "v1.0.1")  # GitHub starts each run with a fresh copy
         with self.assertRaises(Stopped) as caught:
             project.prepare("patch")
-        self.assertIn("GitHub refused the push", str(caught.exception))
-        self.assertEqual(project.git("for-each-ref", cwd=project.github), before)
+        self.assertIn("Couldn't push release/v1.0.1", str(caught.exception))
+        self.assertEqual(project.refs(), improved)
+        # After the merge, it tags what was merged and starts the release.
+        project.git("reset", "-q", "--hard", "origin/release/v1.0.1")
+        project.prepare("", state="none", merged="release/v1.0.1")
+        self.assertIn("- better", project.at("v1.0.1", "CHANGELOG.md"))
+        self.assertEqual((project.top / "calls").read_text().strip(), "workflow run ship.yml --ref v1.0.1")
+
+    def test_prepare_after_a_merge_refuses_bad_names_and_published_versions(self):
+        project = Project({"CHANGELOG.md": "a"}, tags=["v1.0.0"])
+        before = project.refs()
+        for merged, message in (("release/v1", "isn't named after a version"), ("release/v1.0.0;id", "isn't named after a version"),
+                                ("release/v1.0.0", "already published")):
+            with self.assertRaises(Stopped) as caught:
+                project.prepare("", merged=merged)
+            self.assertIn(message, str(caught.exception))
+            self.assertEqual(project.refs(), before)
+
+    def test_prepare_stops_if_main_changes_meanwhile(self):
+        project = Project({"CHANGELOG.md": "## [Unreleased]\n\n- a\n"})
+        project.commit("Someone else's change", {"b": "1"})
+        project.git("push", "-q", "origin", "main")
+        project.git("reset", "-q", "--hard", "HEAD~1")
+        before = project.refs()
+        with self.assertRaises(Stopped) as caught:
+            project.prepare("patch")
+        self.assertIn("main changed while this was running", str(caught.exception))
+        self.assertEqual(project.refs(), before)
+
+    def test_prepare_ignores_forks_and_unmerged_pull_requests(self):
+        job = yaml.safe_load((ROOT / ".github/workflows/prepare.yml").read_text(encoding="utf-8"))["jobs"]["prepare"]
+        for needed in ("pull_request.merged", "startsWith(github.head_ref, 'release/v')", "head.repo.full_name == github.repository",
+                       "base.ref == github.event.repository.default_branch"):
+            self.assertIn(needed, job["if"])
+        self.assertEqual(job["permissions"], {"contents": "write", "actions": "write"})
 
     # Retrying
 
@@ -623,6 +677,7 @@ class Tests(unittest.TestCase):
                 for name in ("check", "release", "scan")}
         self.assertEqual(made["check"]["on"]["push"]["branches"], ["trunk/v2"])
         self.assertEqual(made["scan"]["on"]["push"]["branches"], ["trunk/v2"])
+        self.assertEqual(made["release"]["on"]["pull_request"]["branches"], ["trunk/v2"])
         self.assertEqual(made["release"]["jobs"]["release"]["with"], {"systems": "linux, windows"})
 
     def test_setup_from_another_branch(self):
