@@ -18,6 +18,49 @@ CHANGELOG = (ROOT / "examples/CHANGELOG.md").read_text(encoding="utf-8")
 MACHINES = {"linux": ("Linux", "X64"), "linux-arm": ("Linux", "ARM64"), "windows": ("Windows", "X64"),
             "windows-arm": ("Windows", "ARM64"), "macos": ("macOS", "ARM64"), "macos-intel": ("macOS", "X64")}
 PAGE = {"index.html": "hello"}
+# A changelog section with wrapped lines, and how a release should show it.
+WRAPPED = """**Big change.** One sentence that
+goes on, and
+  on.
+
+**Also**
+- An item that
+  is wrapped
+  - A smaller one
+1. First
+2. Second
+A wanted break\\
+stays
+### Heading
+Text
+| a | b |
+| - | - |
+
+```
+code stays
+as it is
+```
+> quoted
+[link]: https://example.com"""
+JOINED = """**Big change.** One sentence that goes on, and on.
+
+**Also**
+- An item that is wrapped
+  - A smaller one
+1. First
+2. Second A wanted break\\
+stays
+### Heading
+Text
+| a | b |
+| - | - |
+
+```
+code stays
+as it is
+```
+> quoted
+[link]: https://example.com"""
 
 
 # Stands in for GitHub's command-line tool, so no test touches GitHub.
@@ -359,6 +402,11 @@ class Tests(unittest.TestCase):
         self.assertNotIn("0.1.0", notes)
         self.assertEqual(rows(notes), [("Not specified", "Not specified", "index.html", "")])
 
+    def test_wrapped_lines_are_joined(self):
+        changelog = f"## [Unreleased]\n\n{WRAPPED}\n\n## [0.2.0]\n\n{WRAPPED}\n"
+        _, notes, _ = release({**PAGE, "CHANGELOG.md": changelog}, build="true", files="index.html")
+        self.assertTrue(notes.startswith(f"## What's new:\n\n{JOINED}\n\n### my-app Downloads"), notes)
+
     def test_installers(self):
         names = ["Q_x64-setup.exe", "Q_x64_en-US.msi", "Q_aarch64.dmg", "Q_amd64.deb", "Q.x86_64.rpm", "Q.AppImage"]
         _, notes, _ = release(PAGE, build=make(*names), files="o/*")
@@ -570,7 +618,7 @@ class Tests(unittest.TestCase):
     def test_own_draft(self):
         def draft_calls(tag, state):
             folder = pathlib.Path(tempfile.mkdtemp())
-            (folder / "CHANGELOG.md").write_text("## [Unreleased]\n\n- next\n\n## [1.0.0] - 2026-12-31\n\n- this\n\n## [0.9.0]\n\n- old\n")
+            (folder / "CHANGELOG.md").write_text(f"## [Unreleased]\n\n- next\n\n## [1.0.0] - 2026-12-31\n\n{WRAPPED}\n\n## [0.9.0]\n\n- old\n")
             bash(script("self-release", "draft"), folder, {
                 **with_fake_gh(), "GITHUB_REF_NAME": tag, "RUNNER_TEMP": str(folder), "DRAFT": state,
                 "CALLS": str(folder / "calls"), "GITHUB_STEP_SUMMARY": str(folder / "summary")})
@@ -579,7 +627,7 @@ class Tests(unittest.TestCase):
         calls, notes = draft_calls("v1.0.0", "none")
         self.assertIn("release create v1.0.0 --repo someone/my-app --draft --verify-tag", calls)
         self.assertNotIn("--prerelease", calls)
-        self.assertEqual(notes, "- this")
+        self.assertEqual(notes, JOINED)
         calls, notes = draft_calls("v1.1.0-beta.1", "none")
         self.assertIn("--prerelease", calls)
         self.assertEqual(notes, "- next")
