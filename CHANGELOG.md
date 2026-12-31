@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
 **Release with one button.** Choose a version, and the kit sets the version number, updates the changelog, tags it,
 tests, builds and packs the project on the systems you choose, and makes a draft release. You check the draft and
 publish it. If the main branch is protected, the kit goes through a pull request.

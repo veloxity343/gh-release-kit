@@ -560,7 +560,9 @@ class Tests(unittest.TestCase):
     def test_own_release_only_changes_the_changelog(self):
         job = yaml.safe_load((ROOT / ".github/workflows/self-release.yml").read_text(encoding="utf-8"))["jobs"]["prepare"]
         files = {str(path.relative_to(ROOT)): path.read_text(encoding="utf-8") for path in
-                 [ROOT / "CHANGELOG.md", *(ROOT / "tests/samples").rglob("*"), *(ROOT / ".github").rglob("*.yml")] if path.is_file()}
+                 [*(ROOT / "tests/samples").rglob("*"), *(ROOT / ".github").rglob("*.yml")] if path.is_file()}
+        # Not the kit's real changelog, which already has the new version while that's being released.
+        files["CHANGELOG.md"] = "# Changelog\n\n## [Unreleased]\n\n- a\n"
         project = Project(files)
         project.prepare("1.0.0", folder=job["with"]["working-directory"])
         self.assertEqual(project.git("diff", "--name-only", "HEAD~1").split(), ["CHANGELOG.md"])
