@@ -225,16 +225,16 @@ releases. The scan only has `languages` and `private`.
 
 ## Not yet tested
 
-- Using the kit from another repo. All its tests run inside this one
-- On GitHub itself: preparing a version, retrying dropped jobs, stopping when the version is already published,
-  removing files from an earlier draft, skipping private repos, and using a project's own version file. The
-  scripts for these are tested without GitHub
+- On GitHub itself: removing files from an earlier draft, skipping private repos, and using a project's own version
+  file. The scripts for these are tested without GitHub
 - `windows-arm`
 - `make` projects on Windows, where GitHub's machines don't have `make`
 
 Everything else is built on GitHub by the Samples workflow whenever `check.yml` or `release.yml`
 changes. It checks that the sample projects build and get packed, but doesn't start the finished programs. The
-draft step has its own test, `tests/test_draft.py`, which is run by hand.
+draft step has its own test, `tests/test_draft.py`, which is run by hand. Setup, the Release button and releasing
+through a pull request are tested from another repo,
+[gh-release-kit-test](https://github.com/veloxity343-labs/gh-release-kit-test), with a small Node project.
 
 ## What it doesn't do
 
